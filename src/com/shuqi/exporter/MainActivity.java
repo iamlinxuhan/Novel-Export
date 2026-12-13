@@ -47,7 +47,7 @@ public class MainActivity extends Activity {
     static final String PKG = "com.shuqi.controller";
     static final String SEP = "————————————————————————————————";
     static final byte KEY = 0x37;
-    static final String OUT_DIR = "/storage/emulated/0/Download";
+    static final String OUT_DIR = "/storage/emulated/0/Novel";
 
     /** 阅读器共享的书籍表（同进程） */
     static final Map<String, Book> STORE = new HashMap<String, Book>();
@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
         TextView hint = new TextView(this);
         hint.setTextSize(11);
         hint.setTextColor(0xFF888888);
-        hint.setText("点击书名阅读；右侧「导出」按钮导出该本。\n输出目录：" + OUT_DIR);
+        hint.setText("点击书名阅读；右侧「导出」按钮导出该本。\n输出目录：" + OUT_DIR + "（不存在会自动创建）");
         rootL.addView(hint, lp(-1, -2));
 
         setContentView(rootL);
@@ -568,8 +568,16 @@ public class MainActivity extends Activity {
             fos.close();
         }
 
-        // 复制到 /sdcard/Download
+        // 复制到 /sdcard/Novel（不存在则自动创建）
         String target = OUT_DIR + "/" + fname;
+        try {
+            File outDir = new File(OUT_DIR);
+            if (!outDir.exists()) outDir.mkdirs();
+            copyFile(tmp, new File(target));
+            return fname;
+        } catch (Throwable ignored) {
+            // 直接写失败（权限不足），再走 root
+        }
         if (root) {
             runSu("mkdir -p " + q(OUT_DIR));
             String[] r = runSu("cp -f " + q(tmp.getAbsolutePath()) + " " + q(target));
