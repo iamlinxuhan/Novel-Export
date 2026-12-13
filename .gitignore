@@ -1,0 +1,18 @@
+# 构建产物
+build/
+*.apk
+*.apk.idsig
+debug.keystore
+
+# 生成的图标
+res/mipmap-*/ic_launcher.png
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+*.iml
+*.log
+
+# 打包文件
+*.bundle
