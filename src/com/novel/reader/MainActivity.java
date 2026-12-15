@@ -424,6 +424,34 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- 封面
 
+    final android.util.LruCache<String, Bitmap> coverCache = new android.util.LruCache<String, Bitmap>(64);
+
+    Bitmap decodeCover(String path) {
+        Bitmap bm = coverCache.get(path);
+        if (bm != null) return bm;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, o);
+            int reqSize = dp(160);
+            int sample = 1;
+            int max = Math.max(o.outWidth, o.outHeight);
+            while (max / sample > reqSize * 2) sample *= 2;
+            BitmapFactory.Options o2 = new BitmapFactory.Options();
+            o2.inSampleSize = sample;
+            o2.inPreferredConfig = Bitmap.Config.RGB_565;
+            bm = BitmapFactory.decodeFile(path, o2);
+            if (bm != null) coverCache.put(path, bm);
+        } catch (Throwable ignored) {
+        }
+        return bm;
+    }
+
+    static class Holder {
+        ImageView iv;
+        TextView t1, t2;
+    }
+
     class BookAdapter extends BaseAdapter {
         final List<Book> books;
 
@@ -445,53 +473,76 @@ public class MainActivity extends Activity {
 
         public View getView(int p, View convert, ViewGroup parent) {
             Book b = books.get(p);
-            LinearLayout v = new LinearLayout(MainActivity.this);
-            v.setOrientation(LinearLayout.VERTICAL);
+            Holder h;
+            if (convert == null) {
+                LinearLayout v = new LinearLayout(MainActivity.this);
+                v.setOrientation(LinearLayout.VERTICAL);
 
-            ImageView iv = new ImageView(MainActivity.this);
-            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            iv.setBackgroundColor(0xFF222222);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, dp(150));
-            v.addView(iv, ilp);
+                ImageView iv = new ImageView(MainActivity.this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setBackgroundColor(0xFF222222);
+                v.addView(iv, new LinearLayout.LayoutParams(-1, dp(150)));
 
-            TextView t1 = new TextView(MainActivity.this);
-            t1.setText(b.name);
-            t1.setTextSize(13);
-            t1.setTextColor(TEXT);
-            t1.setMaxLines(2);
-            t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            t1.setPadding(0, dp(6), 0, 0);
-            v.addView(t1);
+                TextView t1 = new TextView(MainActivity.this);
+                t1.setTextSize(13);
+                t1.setTextColor(TEXT);
+                t1.setMaxLines(2);
+                t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                t1.setPadding(0, dp(6), 0, 0);
+                v.addView(t1);
 
-            TextView t2 = new TextView(MainActivity.this);
-            String sub = b.sourceLabel() + " · " + b.count() + " 章" + (b.locked ? " · 🔒" : "");
-            t2.setText(sub);
-            t2.setTextSize(11);
-            t2.setTextColor(SUB);
-            v.addView(t2);
+                TextView t2 = new TextView(MainActivity.this);
+                t2.setTextSize(11);
+                t2.setTextColor(SUB);
+                v.addView(t2);
+
+                h = new Holder();
+                h.iv = iv;
+                h.t1 = t1;
+                h.t2 = t2;
+                v.setTag(h);
+                convert = v;
+            } else {
+                h = (Holder) convert.getTag();
+            }
+
+            h.t1.setText(b.name);
+            h.t2.setText(b.sourceLabel() + " · " + b.count() + " 章" + (b.locked ? " · 🔒" : ""));
 
             String cover = b.coverPath;
-            if (cover != null && cover.length() > 0 && new File(cover).isFile()) {
-                Bitmap bm = BitmapFactory.decodeFile(cover);
-                if (bm != null) iv.setImageBitmap(bm);
-            } else if (!loading.contains(b.id)) {
-                loading.add(b.id);
-                final Book fb = b;
-                new Thread(new Runnable() {
-                    public void run() {
-                        File f = Store.coverFile(MainActivity.this, fb);
-                        if (f == null) f = makePlaceholder(fb);
-                        fb.coverPath = f != null ? f.getAbsolutePath() : "";
-                        loading.remove(fb.id);
-                        ui.post(new Runnable() {
-                            public void run() {
-                                if (adapter != null) adapter.notifyDataSetChanged();
+            Bitmap bm = null;
+            if (cover != null && cover.length() > 0) bm = decodeCover(cover);
+            if (bm != null) {
+                h.iv.setTag(b.id);
+                h.iv.setImageBitmap(bm);
+            } else {
+                h.iv.setImageBitmap(null);
+                h.iv.setBackgroundColor(0xFF222222);
+                if (!loading.contains(b.id)) {
+                    loading.add(b.id);
+                    final Book fb = b;
+                    final ImageView fiv = h.iv;
+                    new Thread(new Runnable() {
+                        public void run() {
+                            File f = Store.coverFile(MainActivity.this, fb);
+                            if (f == null) f = makePlaceholder(fb);
+                            fb.coverPath = f != null ? f.getAbsolutePath() : "";
+                            loading.remove(fb.id);
+                            final Bitmap bm2 = fb.coverPath.length() > 0 ? decodeCover(fb.coverPath) : null;
+                            if (bm2 != null) {
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        if (fb.id.equals(fiv.getTag()) || fiv.getTag() == null) {
+                                            fiv.setImageBitmap(bm2);
+                                        }
+                                    }
+                                });
                             }
-                        });
-                    }
-                }).start();
+                        }
+                    }).start();
+                }
             }
-            return v;
+            return convert;
         }
     }
 
