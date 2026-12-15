@@ -1,6 +1,7 @@
 package com.novel.reader;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -158,6 +159,13 @@ public class MainActivity extends Activity {
                 openBook(b);
             }
         });
+        grid.setOnItemLongClickListener(new android.widget.AdapterView.OnItemLongClickListener() {
+            public boolean onItemLongClick(android.widget.AdapterView<?> p, View v, int pos, long id) {
+                Book b = adapter.books.get(pos);
+                showBookMenu(b);
+                return true;
+            }
+        });
         shelfView.addView(grid, new LinearLayout.LayoutParams(-1, -1));
         content.addView(shelfView, new FrameLayout.LayoutParams(-1, -1));
 
@@ -312,7 +320,7 @@ public class MainActivity extends Activity {
         }
         adapter = new BookAdapter(list);
         grid.setAdapter(adapter);
-        statusText.setText(list.size() + " 本" + ("txt".equals(filter) ? "（右上角 ＋ 导入）" : ""));
+        statusText.setText((Store.rootOk ? "root ✓  " : "root ✗  ") + list.size() + " 本" + ("txt".equals(filter) ? "（右上角 ＋ 导入）" : ""));
     }
 
     final List<Book> historyBooks = new ArrayList<Book>();
@@ -364,6 +372,44 @@ public class MainActivity extends Activity {
                 return v;
             }
         });
+    }
+
+    void showBookMenu(final Book b) {
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(b.name)
+                .setItems(new String[]{"导出 TXT 到 /sdcard/Novel"}, new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        exportBook(b);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    void exportBook(final Book b) {
+        if (b.locked) {
+            toast(b.lockMsg);
+            return;
+        }
+        toast("正在导出…");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    final String path = Store.exportBook(MainActivity.this, b);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            toast(path != null ? "已导出：" + path : "导出失败");
+                        }
+                    });
+                } catch (final Throwable t) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            toast("导出失败：" + t);
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     void openBook(Book b) {

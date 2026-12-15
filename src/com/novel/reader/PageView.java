@@ -41,8 +41,10 @@ public class PageView extends View {
     private int pages = 1;
     private int mode = MODE_HORIZONTAL;
     private float fontSize = 18f;
+    private float lineMult = 1.45f;
     private int textColor = 0xFFE6E6E6;
     private int padX, padY;
+    private int extraTop = 0, extraBottom = 0;
 
     private float downX, downY, drag = 0f;
     private boolean dragging = false;
@@ -70,6 +72,12 @@ public class PageView extends View {
         listener = l;
     }
 
+    public void setBars(int top, int bottom) {
+        extraTop = top;
+        extraBottom = bottom;
+        if (layout != null) relayout();
+    }
+
     public void setMode(int m) {
         mode = m;
     }
@@ -84,6 +92,16 @@ public class PageView extends View {
 
     public int getPages() {
         return pages;
+    }
+
+    public void setTypeface(android.graphics.Typeface tf) {
+        paint.setTypeface(tf);
+        if (layout != null) relayout();
+    }
+
+    public void setLineMult(float m) {
+        lineMult = m;
+        if (layout != null) relayout();
     }
 
     public void setFontSize(float sp) {
@@ -112,7 +130,7 @@ public class PageView extends View {
 
     private void relayout() {
         int w = getWidth() - padX * 2;
-        int h = getHeight() - padY * 2;
+        int h = getHeight() - padY * 2 - extraTop - extraBottom;
         if (w <= 0 || h <= 0) return;
         if (text.length() == 0) {
             layout = null;
@@ -123,7 +141,7 @@ public class PageView extends View {
             return;
         }
         layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, w)
-                .setLineSpacing(0f, 1.45f)
+                .setLineSpacing(0f, lineMult)
                 .setIncludePad(false)
                 .build();
         List<Integer> starts = new ArrayList<Integer>();
@@ -153,8 +171,8 @@ public class PageView extends View {
     private void drawTextPage(Canvas canvas, int p, float dx) {
         if (layout == null || p < 0 || p >= pages) return;
         canvas.save();
-        canvas.clipRect(padX, padY, getWidth() - padX, getHeight() - padY);
-        canvas.translate(padX + dx, padY - pageTop[p]);
+        canvas.clipRect(padX, padY + extraTop, getWidth() - padX, getHeight() - padY - extraBottom);
+        canvas.translate(padX + dx, padY + extraTop - pageTop[p]);
         layout.draw(canvas);
         canvas.restore();
     }

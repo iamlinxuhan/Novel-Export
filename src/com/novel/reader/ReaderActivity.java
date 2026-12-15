@@ -2,17 +2,21 @@ package com.novel.reader;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -31,6 +35,9 @@ public class ReaderActivity extends Activity {
     int index = 0;
     int mode = 0;      // 0 scroll, 1 horizontal, 2 simulation
     float fontSize = 18f;
+    int fontFamily = 0;
+    float lineMult = 1.45f;
+    boolean eye = false;
 
     FrameLayout root;
     ImageView bgView;
@@ -41,6 +48,7 @@ public class ReaderActivity extends Activity {
     TextView topTitle;
     boolean barsVisible = true;
     int lastAppended = -1;
+    View tint;
 
     final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -67,6 +75,9 @@ public class ReaderActivity extends Activity {
         }
         mode = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("mode", 1);
         fontSize = getSharedPreferences(PREFS, MODE_PRIVATE).getFloat("font", 18f);
+        fontFamily = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("fontFamily", 0);
+        lineMult = getSharedPreferences(PREFS, MODE_PRIVATE).getFloat("lineMult", 1.45f);
+        eye = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("eye", false);
 
         buildUi();
 
@@ -114,11 +125,17 @@ public class ReaderActivity extends Activity {
         scrim.setBackgroundColor(0x99000000);
         root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
+        tint = new View(this);
+        tint.setBackgroundColor(0x33FF9800);
+        tint.setVisibility(eye ? View.VISIBLE : View.GONE);
+        root.addView(tint, new FrameLayout.LayoutParams(-1, -1));
+
         scrollView = new VScroll(this);
         scrollView.setFillViewport(true);
         scrollContent = new LinearLayout(this);
         scrollContent.setOrientation(LinearLayout.VERTICAL);
         scrollView.addView(scrollContent, new ViewGroup.LayoutParams(-1, -2));
+        scrollView.setPadding(0, dp(54), 0, dp(54));
         root.addView(scrollView, new FrameLayout.LayoutParams(-1, -1));
 
         pageView = new PageView(this);
@@ -138,11 +155,12 @@ public class ReaderActivity extends Activity {
             }
         });
         root.addView(pageView, new FrameLayout.LayoutParams(-1, -1));
+        pageView.setBars(dp(54), dp(54));
 
         // 顶栏
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setBackgroundColor(0xCC000000);
+        topBar.setBackgroundColor(0xFF0E0E0E);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(6), dp(6), dp(6), dp(6));
 
@@ -164,6 +182,18 @@ public class ReaderActivity extends Activity {
         topTitle.setSingleLine(true);
         topTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         topBar.addView(topTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        Button exp = new Button(this);
+        exp.setText("导出");
+        exp.setTextSize(12);
+        exp.setTextColor(0xFFFF6B35);
+        exp.setBackgroundColor(0);
+        exp.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                doExport();
+            }
+        });
+        topBar.addView(exp, new LinearLayout.LayoutParams(dp(48), dp(40)));
 
         Button minus = new Button(this);
         minus.setText("A-");
@@ -192,7 +222,7 @@ public class ReaderActivity extends Activity {
         // 底栏
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setBackgroundColor(0xCC000000);
+        bottomBar.setBackgroundColor(0xFF0E0E0E);
         bottomBar.setPadding(dp(4), dp(6), dp(4), dp(6));
 
         bottomBar.addView(barButton("上一章", new View.OnClickListener() {
@@ -212,11 +242,9 @@ public class ReaderActivity extends Activity {
                 else toast("已是最后一章");
             }
         }));
-        bottomBar.addView(barButton(modeLabel(), new View.OnClickListener() {
+        bottomBar.addView(barButton("设置", new View.OnClickListener() {
             public void onClick(View v) {
-                mode = (mode + 1) % 3;
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("mode", mode).apply();
-                applyMode();
+                showSettingsPanel();
             }
         }));
         root.addView(bottomBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -255,6 +283,20 @@ public class ReaderActivity extends Activity {
         return "仿真";
     }
 
+    android.graphics.Typeface typeface() {
+        if (fontFamily == 1) return android.graphics.Typeface.SERIF;
+        if (fontFamily == 2) return android.graphics.Typeface.MONOSPACE;
+        return android.graphics.Typeface.DEFAULT;
+    }
+
+    void applySettings() {
+        pageView.setTypeface(typeface());
+        pageView.setLineMult(lineMult);
+        pageView.setFontSize(fontSize);
+        if (tint != null) tint.setVisibility(eye ? View.VISIBLE : View.GONE);
+        if (mode == 0) buildScroll(index);
+    }
+
     void applyMode() {
         if (mode == 0) {
             pageView.setVisibility(View.GONE);
@@ -264,14 +306,10 @@ public class ReaderActivity extends Activity {
             scrollView.setVisibility(View.GONE);
             pageView.setVisibility(View.VISIBLE);
             pageView.setMode(mode == 2 ? PageView.MODE_SIMULATION : PageView.MODE_HORIZONTAL);
+            pageView.setTypeface(typeface());
+            pageView.setLineMult(lineMult);
             pageView.setFontSize(fontSize);
             loadPaged(index);
-        }
-        // 更新底栏第四个按钮文字
-        try {
-            Button b = (Button) bottomBar.getChildAt(3);
-            b.setText(modeLabel());
-        } catch (Throwable ignored) {
         }
     }
 
@@ -321,8 +359,9 @@ public class ReaderActivity extends Activity {
         lastAppended = idx;
         final TextView t = new TextView(this);
         t.setTextSize(fontSize);
+        t.setTypeface(typeface());
         t.setTextColor(0xFFE6E6E6);
-        t.setLineSpacing(dp(6), 1.4f);
+        t.setLineSpacing(dp(6), lineMult);
         t.setPadding(dp(22), dp(18), dp(22), dp(18));
         t.setTextColor(Color.parseColor("#E6E6E6"));
         try {
@@ -403,6 +442,225 @@ public class ReaderActivity extends Activity {
         barsVisible = !barsVisible;
         topBar.setVisibility(barsVisible ? View.VISIBLE : View.GONE);
         bottomBar.setVisibility(barsVisible ? View.VISIBLE : View.GONE);
+    }
+
+    void doExport() {
+        toast("正在导出…");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    final String path = Store.exportBook(ReaderActivity.this, book);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            toast(path != null ? "已导出：" + path : "导出失败");
+                        }
+                    });
+                } catch (final Throwable t) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            toast("导出失败：" + t);
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    interface Pick {
+        void onPick(int value);
+    }
+
+    LinearLayout choiceRow(String title, String[] names, int[] values, int current, final Pick p) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(10));
+        row.addView(label(title));
+        for (int i = 0; i < names.length; i++) {
+            final int v = values[i];
+            TextView t = new TextView(this);
+            t.setText(names[i]);
+            t.setGravity(Gravity.CENTER);
+            t.setTextSize(13);
+            t.setPadding(0, dp(10), 0, dp(10));
+            t.setTextColor(v == current ? 0xFFFFFFFF : 0xFFCCCCCC);
+            t.setBackgroundColor(v == current ? 0xFFFF6B35 : 0xFF2A2A2A);
+            t.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    p.onPick(v);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            lp.leftMargin = i == 0 ? 0 : dp(6);
+            row.addView(t, lp);
+        }
+        return row;
+    }
+
+    void showSettingsPanel() {
+        final Dialog d = new Dialog(this);
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setBackgroundColor(0xFF1E1E1E);
+        v.setPadding(dp(16), dp(10), dp(16), dp(16));
+
+        // 字号
+        LinearLayout rowFont = new LinearLayout(this);
+        rowFont.setOrientation(LinearLayout.HORIZONTAL);
+        rowFont.setGravity(Gravity.CENTER_VERTICAL);
+        rowFont.setPadding(0, dp(8), 0, dp(8));
+        rowFont.addView(label("字号"));
+        Button minus = new Button(this);
+        minus.setText("A-");
+        minus.setTextColor(0xFFEEEEEE);
+        minus.setBackgroundColor(0xFF2A2A2A);
+        minus.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                changeFont(-1);
+                d.dismiss();
+                showSettingsPanel();
+            }
+        });
+        rowFont.addView(minus, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        TextView sizeView = new TextView(this);
+        sizeView.setText(String.valueOf((int) fontSize));
+        sizeView.setTextColor(0xFFEEEEEE);
+        sizeView.setGravity(Gravity.CENTER);
+        rowFont.addView(sizeView, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button plus = new Button(this);
+        plus.setText("A+");
+        plus.setTextColor(0xFFEEEEEE);
+        plus.setBackgroundColor(0xFF2A2A2A);
+        plus.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                changeFont(1);
+                d.dismiss();
+                showSettingsPanel();
+            }
+        });
+        rowFont.addView(plus, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        v.addView(rowFont);
+
+        // 字体
+        v.addView(choiceRow("字体", new String[]{"默认", "衬线", "等宽"}, new int[]{0, 1, 2}, fontFamily, new Pick() {
+            public void onPick(int value) {
+                fontFamily = value;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("fontFamily", value).apply();
+                applySettings();
+                d.dismiss();
+                showSettingsPanel();
+            }
+        }));
+
+        // 行距
+        v.addView(choiceRow("行距", new String[]{"紧凑", "标准", "宽松", "加宽"}, new int[]{120, 145, 170, 200}, Math.round(lineMult * 100), new Pick() {
+            public void onPick(int value) {
+                lineMult = value / 100f;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putFloat("lineMult", lineMult).apply();
+                applySettings();
+                d.dismiss();
+                showSettingsPanel();
+            }
+        }));
+
+        // 背景
+        LinearLayout rowBg = new LinearLayout(this);
+        rowBg.setOrientation(LinearLayout.HORIZONTAL);
+        rowBg.setGravity(Gravity.CENTER_VERTICAL);
+        rowBg.setPadding(0, dp(10), 0, dp(10));
+        rowBg.addView(label("背景"));
+        Button bgSet = new Button(this);
+        bgSet.setText("选择图片");
+        bgSet.setTextColor(0xFFEEEEEE);
+        bgSet.setBackgroundColor(0xFF2A2A2A);
+        bgSet.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                d.dismiss();
+                android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                i.setType("image/*");
+                startActivityForResult(i, 1002);
+            }
+        });
+        rowBg.addView(bgSet, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        Button bgClear = new Button(this);
+        bgClear.setText("默认");
+        bgClear.setTextColor(0xFFEEEEEE);
+        bgClear.setBackgroundColor(0xFF2A2A2A);
+        bgClear.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("bg").apply();
+                bgView.setImageDrawable(null);
+                d.dismiss();
+                toast("已恢复默认背景");
+            }
+        });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        clp.leftMargin = dp(6);
+        rowBg.addView(bgClear, clp);
+        v.addView(rowBg);
+
+        // 护眼
+        v.addView(choiceRow("护眼", new String[]{"关闭", "开启"}, new int[]{0, 1}, eye ? 1 : 0, new Pick() {
+            public void onPick(int value) {
+                eye = value == 1;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("eye", eye).apply();
+                applySettings();
+                d.dismiss();
+                showSettingsPanel();
+            }
+        }));
+
+        // 翻页
+        v.addView(choiceRow("翻页", new String[]{"仿真", "左右", "上下"}, new int[]{2, 1, 0}, mode, new Pick() {
+            public void onPick(int value) {
+                mode = value;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("mode", mode).apply();
+                applyMode();
+                d.dismiss();
+            }
+        }));
+
+        d.setContentView(v);
+        d.show();
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(0));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.gravity = Gravity.BOTTOM;
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            w.setAttributes(lp);
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    TextView label(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(14);
+        t.setTextColor(0xFFAAAAAA);
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(54), -2));
+        return t;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 1002 && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            try {
+                java.io.InputStream in = getContentResolver().openInputStream(data.getData());
+                java.io.File f = new java.io.File(getFilesDir(), "reader_bg.img");
+                Store.copy(in, f);
+                in.close();
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("bg", f.getAbsolutePath()).apply();
+                Bitmap bm = BitmapFactory.decodeFile(f.getAbsolutePath());
+                if (bm != null) bgView.setImageBitmap(bm);
+                toast("背景已设置");
+            } catch (Throwable t) {
+                toast("设置失败：" + t);
+            }
+        }
     }
 
     void showToc() {

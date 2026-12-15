@@ -35,6 +35,7 @@ public class Store {
     public static final List<Book> BOOKS = new ArrayList<Book>();
     public static final Map<String, Book> BY_ID = new HashMap<String, Book>();
     public static volatile boolean scanned = false;
+    public static volatile boolean rootOk = false;
 
     static final byte SHUQI_KEY = 0x37;
     static final String COMMON =
@@ -112,6 +113,7 @@ public class Store {
     // ------------------------------------------------------------ 扫描入口
 
     public static synchronized void scan(Context ctx) {
+        rootOk = su("id").contains("uid=0");
         BOOKS.clear();
         BY_ID.clear();
         try {
@@ -848,6 +850,56 @@ public class Store {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    // ------------------------------------------------------------ 导出
+
+    public static String exportBook(Context ctx, Book b) throws Exception {
+        if (b.locked) throw new IOException(b.lockMsg);
+        if (b.lazy) ensureFanqieChapters(b);
+        StringBuilder sb = new StringBuilder(1 << 20);
+        sb.append("书籍信息\n\n");
+        sb.append("书名：").append(b.name).append('\n');
+        if (b.author.length() > 0) sb.append("作者：").append(b.author).append('\n');
+        sb.append("来源：").append(b.sourceLabel()).append('\n');
+        if (b.state.length() > 0) sb.append("状态：").append(b.state).append('\n');
+        sb.append("章节数：").append(b.chapters.size()).append(" 章\n\n");
+        sb.append("————————————————————————————————\n\n");
+        for (int i = 0; i < b.chapters.size(); i++) {
+            sb.append(b.chapters.get(i).title).append("\n\n");
+            try {
+                String text = chapterText(b, i);
+                for (String line : text.split("\n")) {
+                    String t2 = line.replace('\u3000', ' ').trim();
+                    if (t2.length() > 0) sb.append(t2).append("\n\n");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        sb.append("——全文完——\n");
+        String safeName = b.name.replaceAll("[\\\\/:*?\"<>|]", "_");
+        String safeAuthor = b.author.replaceAll("[\\\\/:*?\"<>|]", "_");
+        String fname = safeName + (safeAuthor.length() > 0 ? " - " + safeAuthor : "") + ".txt";
+        File tmp = new File(ctx.getCacheDir(), fname);
+        FileOutputStream fos = new FileOutputStream(tmp);
+        try {
+            fos.write(sb.toString().getBytes("UTF-8"));
+        } finally {
+            fos.close();
+        }
+        String dir = "/storage/emulated/0/Novel";
+        String out = dir + "/" + fname;
+        su("mkdir -p " + q(dir) + "; cp -f " + q(tmp.getAbsolutePath()) + " " + q(out) + "; chmod 666 " + q(out));
+        File check = new File(out);
+        if (check.length() > 0) return out;
+        // 无 root 时退回应用外部目录
+        File ext = ctx.getExternalFilesDir(null);
+        if (ext != null) {
+            File f2 = new File(ext, fname);
+            copy(new FileInputStream(tmp), f2);
+            return f2.getAbsolutePath();
+        }
+        return null;
     }
 
     // ------------------------------------------------------------ 进度
