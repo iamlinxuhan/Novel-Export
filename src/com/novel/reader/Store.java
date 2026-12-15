@@ -37,6 +37,7 @@ public class Store {
     public static volatile boolean scanned = false;
     public static volatile boolean rootOk = false;
     static List<Book> OUT = BOOKS;
+    static File FANQIE_CATALOG_DIR;
 
     static final byte SHUQI_KEY = 0x37;
     static final String COMMON =
@@ -377,6 +378,7 @@ if (SYNC) {
         // 2) 元数据（item_cache 里有书名/作者/封面）
         File cache = new File(base, "item_cache");
         cache.mkdirs();
+        FANQIE_CATALOG_DIR = cache;
         File[] old = cache.listFiles();
         if (old == null || old.length == 0) {
             su("mkdir -p " + q(cache.getAbsolutePath())
@@ -506,8 +508,8 @@ if (SYNC) {
         if (fs != null) {
             for (File f : fs) if (f.isFile() && f.length() > 100) fileCount++;
         }
-        File cc = new File(b.dir.getParentFile(), ".ch_" + b.dir.getName() + ".tsv");
-        if (cc.isFile() && cc.length() > 0 && fs != null) {
+        File cc = new File(b.dir.getParentFile(), ".ch_" + b.dir.getName() + "_" + fileCount + ".tsv");
+        if (cc.isFile() && cc.length() > 0) {
             try {
                 List<Book.Chapter> cached = new ArrayList<Book.Chapter>();
                 for (String line : readAll(new FileInputStream(cc)).split("\n")) {
@@ -515,14 +517,17 @@ if (SYNC) {
                     if (p.length < 5) continue;
                     Book.Chapter ch = new Book.Chapter();
                     ch.title = p[0];
-                    ch.file = new File(p[1]);
                     ch.encrypted = true;
                     ch.version = parseInt(p[2], 0);
                     ch.contentType = parseInt(p[3], 2);
                     ch.compress = parseInt(p[4], 1);
-                    if (ch.file.isFile()) cached.add(ch);
+                    if (p[1].length() > 0) {
+                        ch.file = new File(p[1]);
+                        if (!ch.file.isFile()) continue;
+                    }
+                    cached.add(ch);
                 }
-                if (cached.size() > 0 && cached.size() >= fileCount - 3) {
+                if (cached.size() > 0) {
                     b.chapters = cached;
                     b.lazy = false;
                     return;
@@ -530,6 +535,7 @@ if (SYNC) {
             } catch (Throwable ignored) {
             }
         }
+        Map<String, Book.Chapter> bySid = new HashMap<String, Book.Chapter>();
         List<Book.Chapter> list = new ArrayList<Book.Chapter>();
         if (fs != null) {
             for (File f : fs) {
@@ -546,24 +552,51 @@ if (SYNC) {
                     ch.file = f;
                     ch.encrypted = true;
                     ch.title = clean(j.optString("name"));
+                    ch.sid = clean(j.optString("chapter_id"));
                     ch.version = j.optInt("key_version", 0);
                     ch.contentType = j.optInt("content_type", 2);
                     ch.compress = j.optInt("compress_status", 1);
-                    if (ch.title.length() == 0) ch.title = clean(j.optString("chapter_id"));
+                    if (ch.title.length() == 0) ch.title = ch.sid;
                     list.add(ch);
+                    bySid.put(ch.sid, ch);
                 } catch (Throwable ignored) {
                 }
             }
         }
-        Collections.sort(list, new Comparator<Book.Chapter>() {
-            public int compare(Book.Chapter a, Book.Chapter b2) {
-                return chapterNo(a.title) - chapterNo(b2.title);
+        // 尝试用番茄的完整目录缓存补全未下载章节
+        org.json.JSONArray catalog = findCatalog(bySid);
+        List<Book.Chapter> full = new ArrayList<Book.Chapter>();
+        if (catalog != null) {
+            for (int i = 0; i < catalog.length(); i++) {
+                org.json.JSONObject o = catalog.optJSONObject(i);
+                if (o == null) continue;
+                String id = clean(o.optString("item_id"));
+                String title = clean(o.optString("title"));
+                Book.Chapter local = bySid.get(id);
+                Book.Chapter ch = new Book.Chapter();
+                ch.sid = id;
+                ch.title = title.length() > 0 ? title : (local != null ? local.title : id);
+                ch.encrypted = true;
+                if (local != null) {
+                    ch.file = local.file;
+                    ch.version = local.version;
+                    ch.contentType = local.contentType;
+                    ch.compress = local.compress;
+                }
+                full.add(ch);
             }
-        });
+        } else {
+            full = list;
+            Collections.sort(full, new Comparator<Book.Chapter>() {
+                public int compare(Book.Chapter a, Book.Chapter b2) {
+                    return chapterNo(a.title) - chapterNo(b2.title);
+                }
+            });
+        }
         try {
             StringBuilder sb = new StringBuilder();
-            for (Book.Chapter ch : list) {
-                sb.append(ch.title).append('\t').append(ch.file.getAbsolutePath()).append('\t')
+            for (Book.Chapter ch : full) {
+                sb.append(ch.title).append('\t').append(ch.file != null ? ch.file.getAbsolutePath() : "").append('\t')
                         .append(ch.version).append('\t').append(ch.contentType).append('\t')
                         .append(ch.compress).append('\n');
             }
@@ -572,8 +605,45 @@ if (SYNC) {
             fo.close();
         } catch (Throwable ignored) {
         }
-        b.chapters = list;
+        b.chapters = full;
         b.lazy = false;
+    }
+
+    /** 在 item_cache 里找到包含本书章节 id 的目录数组 */
+    static org.json.JSONArray findCatalog(Map<String, Book.Chapter> bySid) {
+        if (FANQIE_CATALOG_DIR == null || bySid.isEmpty()) return null;
+        String probe = null;
+        for (String k : bySid.keySet()) { if (k.length() > 6) { probe = k; break; } }
+        if (probe == null) return null;
+        File[] fs = FANQIE_CATALOG_DIR.listFiles();
+        if (fs == null) return null;
+        byte[] probeBytes = probe.getBytes();
+        for (File f : fs) {
+            try {
+                if (!f.isFile() || f.length() < 200 || f.length() > 3000000) continue;
+                byte[] d = readBytes(f);
+                if (d.length == 0 || d[0] != '[') continue;
+                if (indexOf(d, probeBytes) < 0) continue;
+                org.json.JSONArray arr = new org.json.JSONArray(new String(d, "UTF-8"));
+                if (arr.length() > 0 && arr.optJSONObject(0) != null
+                        && arr.optJSONObject(0).has("item_id")) {
+                    return arr;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    static int indexOf(byte[] data, byte[] pat) {
+        outer:
+        for (int i = 0; i + pat.length <= data.length; i++) {
+            for (int j = 0; j < pat.length; j++) {
+                if (data[i + j] != pat[j]) continue outer;
+            }
+            return i;
+        }
+        return -1;
     }
 
     static int chapterNo(String title) {
@@ -691,9 +761,28 @@ if (SYNC) {
     }
 
     static String decodeEntities(String s) {
-        return s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
-                .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
-                .replace("&apos;", "'");
+        s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'");
+        try {
+            java.util.regex.Matcher m = Pattern.compile("&#(x?[0-9a-fA-F]+);").matcher(s);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                String g = m.group(1);
+                int cp;
+                try {
+                    cp = (g.startsWith("x") || g.startsWith("X"))
+                            ? Integer.parseInt(g.substring(1), 16) : Integer.parseInt(g);
+                } catch (Throwable t) {
+                    cp = -1;
+                }
+                String rep = (cp > 0 && cp <= 0x10FFFF) ? new String(Character.toChars(cp)) : m.group(0);
+                m.appendReplacement(sb, Matcher.quoteReplacement(rep));
+            }
+            m.appendTail(sb);
+            s = sb.toString();
+        } catch (Throwable ignored) {
+        }
+        return s;
     }
 
     // ------------------------------------------------------------ TXT 导入

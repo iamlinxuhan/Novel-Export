@@ -117,9 +117,7 @@ public class ReaderActivity extends Activity {
                                 finish();
                                 return;
                             }
-                            int[] pos = Store.loadProgress(ReaderActivity.this, book.id);
-                            index = Math.max(0, Math.min(pos[0], book.count() - 1));
-                            showChapter(index);
+                            openInitial();
                         }
                     });
                 }
@@ -127,9 +125,38 @@ public class ReaderActivity extends Activity {
             return;
         }
 
+        openInitial();
+    }
+
+    boolean isDownloaded(int i) {
+        if (i < 0 || i >= book.chapters.size()) return false;
+        Book.Chapter c = book.chapters.get(i);
+        return c.file != null && c.file.isFile();
+    }
+
+    int nearestDownloaded(int idx) {
+        int n = book.chapters.size();
+        if (n == 0) return -1;
+        idx = Math.max(0, Math.min(idx, n - 1));
+        if (isDownloaded(idx)) return idx;
+        for (int d = 1; d < n; d++) {
+            if (idx - d >= 0 && isDownloaded(idx - d)) return idx - d;
+            if (idx + d < n && isDownloaded(idx + d)) return idx + d;
+        }
+        return -1;
+    }
+
+    void openInitial() {
         int[] pos = Store.loadProgress(this, book.id);
-        index = Math.max(0, Math.min(pos[0], book.count() - 1));
-        showChapter(index);
+        int idx = Math.max(0, Math.min(pos[0], book.chapters.size() - 1));
+        idx = nearestDownloaded(idx);
+        if (idx < 0) {
+            toast("没有已下载章节");
+            finish();
+            return;
+        }
+        index = idx;
+        showChapter(idx);
     }
 
     int dp(int v) {
@@ -404,9 +431,10 @@ public class ReaderActivity extends Activity {
         t.setPadding(dp(22), dp(18), dp(22), dp(18));
         t.setTextColor(themeText);
         try {
-            String text = Store.chapterText(book, idx);
-            String title = book.chapters.get(idx).title;
-            t.setText("\n" + title + "\n\n" + prepare(text));
+            Book.Chapter ch2 = book.chapters.get(idx);
+            String text = ch2.file == null ? "" : Store.chapterText(book, idx);
+            String title = ch2.title;
+            t.setText("\n" + title + "\n\n" + (ch2.file == null ? "（该章未下载）" : prepare(text)));
         } catch (Throwable e) {
             t.setText("读取失败：" + e);
         }
@@ -470,6 +498,11 @@ public class ReaderActivity extends Activity {
             return;
         }
         if (idx < 0 || idx >= book.chapters.size()) return;
+        Book.Chapter cc = book.chapters.get(idx);
+        if (cc.file == null || !cc.file.isFile()) {
+            toast("该章未下载，请在番茄里下载后再试");
+            return;
+        }
         index = idx;
         if (mode == 0) {
             buildScroll(idx);
@@ -929,10 +962,13 @@ public class ReaderActivity extends Activity {
             public long getItemId(int p) { return p; }
             public View getView(int p, View convert, ViewGroup parent) {
                 boolean light2 = theme == 1 || theme == 2;
+                Book.Chapter tc = book.chapters.get(p);
                 TextView t = new TextView(ReaderActivity.this);
-                t.setText(book.chapters.get(p).title);
+                t.setText(tc.title + (tc.file == null ? "  （未下载）" : ""));
                 t.setTextSize(14);
-                t.setTextColor(p == index ? 0xFFFF6B35 : (light2 ? 0xFF2B2B2B : 0xFFDDDDDD));
+                if (p == index) t.setTextColor(0xFFFF6B35);
+                else if (tc.file == null) t.setTextColor(light2 ? 0xFF999999 : 0xFF777777);
+                else t.setTextColor(light2 ? 0xFF2B2B2B : 0xFFDDDDDD);
                 t.setPadding(dp(4), dp(12), dp(4), dp(12));
                 return t;
             }

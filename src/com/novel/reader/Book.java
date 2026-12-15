@@ -30,6 +30,7 @@ public class Book {
         public int version = 0;
         public int contentType = 2;
         public int compress = 1;
+        public String sid = "";
     }
 
     public int count() {
