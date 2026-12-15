@@ -40,6 +40,8 @@ public class ReaderActivity extends Activity {
     int fontFamily = 0;
     float lineMult = 1.45f;
     boolean eye = false;
+    int topTrans = 35;
+    int bottomTrans = 35;
     int theme = 0;
     int themeBg = 0xFF121212;
     int themeText = 0xFFE6E6E6;
@@ -84,6 +86,8 @@ public class ReaderActivity extends Activity {
         fontFamily = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("fontFamily", 0);
         lineMult = getSharedPreferences(PREFS, MODE_PRIVATE).getFloat("lineMult", 1.45f);
         eye = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("eye", false);
+        topTrans = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("topTrans", 35);
+        bottomTrans = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("bottomTrans", 35);
         theme = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("theme", 0);
         if (theme == 1) {
             themeBg = 0xFFF5EFE0;
@@ -272,6 +276,8 @@ public class ReaderActivity extends Activity {
         }));
         root.addView(bottomBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
+        applyBarAlpha();
+
         // 背景图
         String bg = getSharedPreferences(PREFS, MODE_PRIVATE).getString("bg", "");
         if (bg != null && bg.length() > 0) {
@@ -304,6 +310,16 @@ public class ReaderActivity extends Activity {
         if (mode == 0) return "滚动";
         if (mode == 1) return "左右";
         return "仿真";
+    }
+
+    void applyBarAlpha() {
+        int base = themeBar & 0x00FFFFFF;
+        topBar.setBackgroundColor((alpha(topTrans) << 24) | base);
+        bottomBar.setBackgroundColor((alpha(bottomTrans) << 24) | base);
+    }
+
+    int alpha(int trans) {
+        return (int) (255 * (100 - trans) / 100f);
     }
 
     android.graphics.Typeface typeface() {
@@ -638,6 +654,32 @@ public class ReaderActivity extends Activity {
                 lineMult = (value + 100) / 100f;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putFloat("lineMult", lineMult).apply();
                 applySettings();
+            }
+        }));
+
+        // 顶部透明度
+        v.addView(sliderRow("顶部", 100, topTrans, new Fmt() {
+            public String fmt(int value) {
+                return value + "%";
+            }
+        }, new RangePick() {
+            public void onValue(int value) {
+                topTrans = value;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("topTrans", value).apply();
+                applyBarAlpha();
+            }
+        }));
+
+        // 底部透明度
+        v.addView(sliderRow("底部", 100, bottomTrans, new Fmt() {
+            public String fmt(int value) {
+                return value + "%";
+            }
+        }, new RangePick() {
+            public void onValue(int value) {
+                bottomTrans = value;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("bottomTrans", value).apply();
+                applyBarAlpha();
             }
         }));
 
