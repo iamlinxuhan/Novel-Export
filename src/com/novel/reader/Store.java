@@ -490,8 +490,7 @@ public class Store {
                 return chapterNo(a.title) - chapterNo(b2.title);
             }
         });
-        b.chapters.clear();
-        b.chapters.addAll(list);
+        b.chapters = list;
         b.lazy = false;
     }
 

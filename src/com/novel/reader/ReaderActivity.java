@@ -49,6 +49,13 @@ public class ReaderActivity extends Activity {
         super.onCreate(savedInstanceState);
         String id = getIntent().getStringExtra("book");
         book = Store.BY_ID.get(id);
+        if (book == null) {
+            try {
+                Store.scan(this);
+            } catch (Throwable ignored) {
+            }
+            book = Store.BY_ID.get(id);
+        }
         if (book == null || book.count() == 0) {
             finish();
             return;
@@ -101,6 +108,11 @@ public class ReaderActivity extends Activity {
         bgView = new ImageView(this);
         bgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(bgView, new FrameLayout.LayoutParams(-1, -1));
+
+        // 半透明遮罩：在背景图之上、正文之下
+        View scrim = new View(this);
+        scrim.setBackgroundColor(0x99000000);
+        root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
         scrollView = new VScroll(this);
         scrollView.setFillViewport(true);
@@ -218,10 +230,6 @@ public class ReaderActivity extends Activity {
                 if (bm != null) bgView.setImageBitmap(bm);
             }
         }
-        View scrim = new View(this);
-        scrim.setBackgroundColor(bgView.getDrawable() != null ? 0x99000000 : 0xFF121212);
-        root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
-
         // 确保工具栏在最上层
         root.bringChildToFront(topBar);
         root.bringChildToFront(bottomBar);
@@ -309,7 +317,7 @@ public class ReaderActivity extends Activity {
     }
 
     void addChapterView(final int idx) {
-        if (idx < 0 || idx >= book.count()) return;
+        if (idx < 0 || idx >= book.chapters.size()) return;
         lastAppended = idx;
         final TextView t = new TextView(this);
         t.setTextSize(fontSize);
@@ -365,7 +373,14 @@ public class ReaderActivity extends Activity {
     }
 
     void showChapter(int idx) {
-        if (idx < 0 || idx >= book.count()) return;
+        if (book.chapters.isEmpty()) {
+            if (book.lazy) Store.ensureFanqieChapters(book);
+            if (book.chapters.isEmpty()) {
+                toast("章节加载失败");
+                return;
+            }
+        }
+        if (idx < 0 || idx >= book.chapters.size()) return;
         index = idx;
         if (mode == 0) {
             buildScroll(idx);
@@ -376,8 +391,12 @@ public class ReaderActivity extends Activity {
     }
 
     void updateTop() {
+        if (book.chapters.isEmpty() || index < 0 || index >= book.chapters.size()) {
+            topTitle.setText(book.name);
+            return;
+        }
         String ch = book.chapters.get(index).title;
-        topTitle.setText(book.name + "  ·  " + ch + "  (" + (index + 1) + "/" + book.count() + ")");
+        topTitle.setText(book.name + "  ·  " + ch + "  (" + (index + 1) + "/" + book.chapters.size() + ")");
     }
 
     void toggleBars() {

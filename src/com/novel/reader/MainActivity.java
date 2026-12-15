@@ -95,6 +95,18 @@ public class MainActivity extends Activity {
         statusText.setTextSize(11);
         statusText.setTextColor(SUB);
         head.addView(statusText, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView imp = new TextView(this);
+        imp.setText(" ＋ ");
+        imp.setTextSize(20);
+        imp.setTextColor(ACCENT);
+        imp.setPadding(dp(8), 0, dp(4), 0);
+        imp.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                pickTxt();
+            }
+        });
+        head.addView(imp, new LinearLayout.LayoutParams(-2, -2));
         root.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
         // 筛选
@@ -300,7 +312,7 @@ public class MainActivity extends Activity {
         }
         adapter = new BookAdapter(list);
         grid.setAdapter(adapter);
-        statusText.setText(list.size() + " 本");
+        statusText.setText(list.size() + " 本" + ("txt".equals(filter) ? "（右上角 ＋ 导入）" : ""));
     }
 
     final List<Book> historyBooks = new ArrayList<Book>();

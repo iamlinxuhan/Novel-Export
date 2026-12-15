@@ -21,7 +21,7 @@ public class Book {
     public boolean lazy = false;
     public int lazyCount = 0;
     public File dir;
-    public final List<Chapter> chapters = new ArrayList<Chapter>();
+    public List<Chapter> chapters = new ArrayList<Chapter>();
 
     public static class Chapter {
         public String title = "";
