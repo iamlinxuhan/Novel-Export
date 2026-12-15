@@ -589,12 +589,12 @@ public class MainActivity extends Activity {
 
             h.t1.setText(b.name);
             h.t2.setText(b.sourceLabel() + " · " + b.count() + " 章" + (b.locked ? " · 🔒" : ""));
+            h.iv.setTag(b.id);
 
             String cover = b.coverPath;
             Bitmap bm = null;
             if (cover != null && cover.length() > 0) bm = decodeCover(cover);
             if (bm != null) {
-                h.iv.setTag(b.id);
                 h.iv.setImageBitmap(bm);
             } else {
                 h.iv.setImageBitmap(null);
@@ -613,7 +613,7 @@ public class MainActivity extends Activity {
                             if (bm2 != null) {
                                 ui.post(new Runnable() {
                                     public void run() {
-                                        if (fb.id.equals(fiv.getTag()) || fiv.getTag() == null) {
+                                        if (fb.id.equals(fiv.getTag())) {
                                             fiv.setImageBitmap(bm2);
                                         }
                                     }

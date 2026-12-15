@@ -557,6 +557,8 @@ public class ReaderActivity extends Activity {
         settingsHost.addView(dim, new FrameLayout.LayoutParams(-1, -1));
         settingsHost.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         root.addView(settingsHost, new FrameLayout.LayoutParams(-1, -1));
+        topBar.setVisibility(View.GONE);
+        bottomBar.setVisibility(View.GONE);
         applyBlur();
         panel.post(new Runnable() {
             public void run() {
@@ -593,6 +595,10 @@ public class ReaderActivity extends Activity {
                     public void run() {
                         root.removeView(host);
                         clearBlur();
+                        if (barsVisible) {
+                            topBar.setVisibility(View.VISIBLE);
+                            bottomBar.setVisibility(View.VISIBLE);
+                        }
                     }
                 }).start();
     }
