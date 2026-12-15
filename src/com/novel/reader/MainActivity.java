@@ -58,6 +58,9 @@ public class MainActivity extends Activity {
     ListView historyList;
     TextView headerTitle, statusText;
     LinearLayout chips;
+    HorizontalScrollView chipsScroll;
+    TextView infoText;
+    Button fmtBtn;
     TextView[] tabs = new TextView[3];
     int tab = 0;
     String filter = "all";
@@ -69,6 +72,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         buildUi();
+        updateFmtButton();
         scan();
     }
 
@@ -111,8 +115,8 @@ public class MainActivity extends Activity {
         root.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
         // 筛选
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
+        chipsScroll = new HorizontalScrollView(this);
+        chipsScroll.setHorizontalScrollBarEnabled(false);
         chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setPadding(dp(10), 0, dp(10), dp(6));
@@ -136,8 +140,8 @@ public class MainActivity extends Activity {
             lp.rightMargin = dp(8);
             chips.addView(chip, lp);
         }
-        hs.addView(chips);
-        root.addView(hs, new LinearLayout.LayoutParams(-1, -2));
+        chipsScroll.addView(chips);
+        root.addView(chipsScroll, new LinearLayout.LayoutParams(-1, -2));
 
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -183,13 +187,19 @@ public class MainActivity extends Activity {
         historyView.addView(historyList, new LinearLayout.LayoutParams(-1, -1));
         content.addView(historyView, new FrameLayout.LayoutParams(-1, -1));
 
-        // 我的
+        // 设置
         mineView = new LinearLayout(this);
         mineView.setOrientation(LinearLayout.VERTICAL);
         mineView.setPadding(dp(16), dp(10), dp(16), dp(10));
+
         addMineButton("导入 TXT 小说", new View.OnClickListener() {
             public void onClick(View v) {
                 pickTxt();
+            }
+        });
+        fmtBtn = addMineButton("默认导出格式：每次询问", new View.OnClickListener() {
+            public void onClick(View v) {
+                chooseDefaultFormat();
             }
         });
         addMineButton("设置阅读背景图", new View.OnClickListener() {
@@ -199,7 +209,7 @@ public class MainActivity extends Activity {
         });
         addMineButton("恢复默认背景", new View.OnClickListener() {
             public void onClick(View v) {
-                getSharedPreferences("read", MODE_PRIVATE).edit().remove("bg").apply();
+                getSharedPreferences("read", MODE_PRIVATE).edit().remove("bg").putInt("theme", 0).apply();
                 toast("已恢复默认背景");
             }
         });
@@ -208,12 +218,13 @@ public class MainActivity extends Activity {
                 scan();
             }
         });
-        TextView about = new TextView(this);
-        about.setTextSize(12);
-        about.setTextColor(SUB);
-        about.setPadding(0, dp(16), 0, 0);
-        about.setText("小说阅读 2.0\n来源：书旗、番茄（本地解密阅读）、七猫（暂未适配）、TXT 导入\n导出目录：/sdcard/Novel/");
-        mineView.addView(about);
+
+        infoText = new TextView(this);
+        infoText.setTextSize(13);
+        infoText.setTextColor(SUB);
+        infoText.setLineSpacing(dp(4), 1.2f);
+        infoText.setPadding(0, dp(14), 0, 0);
+        mineView.addView(infoText);
         content.addView(mineView, new FrameLayout.LayoutParams(-1, -1));
 
         // 底部导航
@@ -243,7 +254,7 @@ public class MainActivity extends Activity {
         switchTab(0);
     }
 
-    void addMineButton(String text, View.OnClickListener l) {
+    Button addMineButton(String text, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
@@ -255,6 +266,46 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
         lp.bottomMargin = dp(10);
         mineView.addView(b, lp);
+        return b;
+    }
+
+    void chooseDefaultFormat() {
+        final String[] names = {"每次询问", "TXT 文本 (.txt)", "EPUB 电子书 (.epub)"};
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("默认导出格式")
+                .setItems(names, new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        getSharedPreferences("app", MODE_PRIVATE).edit().putInt("exportFmt", which).apply();
+                        updateFmtButton();
+                    }
+                })
+                .show();
+    }
+
+    void updateFmtButton() {
+        if (fmtBtn == null) return;
+        int f = getSharedPreferences("app", MODE_PRIVATE).getInt("exportFmt", 0);
+        fmtBtn.setText("默认导出格式：" + (f == 0 ? "每次询问" : (f == 1 ? "TXT" : "EPUB")));
+    }
+
+    void refreshInfo() {
+        if (infoText == null) return;
+        int shuqi = 0, fanqie = 0, qimao = 0, txt = 0, total = 0;
+        for (Book b : Store.BOOKS) {
+            total++;
+            if ("shuqi".equals(b.source)) shuqi++;
+            else if ("fanqie".equals(b.source)) fanqie++;
+            else if ("qimao".equals(b.source)) qimao++;
+            else if ("txt".equals(b.source)) txt++;
+        }
+        infoText.setText("版本：2.0.4\n"
+                + "root 状态：" + (Store.rootOk ? "可用" : "未授权（书旗/番茄无法读取）") + "\n"
+                + "书旗：" + shuqi + " 本\n"
+                + "番茄：" + fanqie + " 本\n"
+                + "七猫：" + qimao + " 本（仅书架信息）\n"
+                + "TXT 导入：" + txt + " 本\n"
+                + "合计：" + total + " 本\n"
+                + "导出目录：/sdcard/Novel/");
     }
 
     void styleChips() {
@@ -271,12 +322,14 @@ public class MainActivity extends Activity {
         shelfView.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
         historyView.setVisibility(i == 1 ? View.VISIBLE : View.GONE);
         mineView.setVisibility(i == 2 ? View.VISIBLE : View.GONE);
-        headerTitle.setText(i == 0 ? "书架" : (i == 1 ? "历史" : "我的"));
+        headerTitle.setText(i == 0 ? "书架" : (i == 1 ? "历史" : "设置"));
+        chipsScroll.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
         for (int k = 0; k < 3; k++) {
             tabs[k].setTextColor(k == i ? ACCENT : SUB);
         }
         if (i == 1) refreshHistory();
         if (i == 0) refreshShelf();
+        if (i == 2) refreshInfo();
     }
 
     // ---------------------------------------------------------- 扫描
@@ -293,6 +346,8 @@ public class MainActivity extends Activity {
                         scanning = false;
                         refreshShelf();
                         refreshHistory();
+                        refreshInfo();
+                        updateFmtButton();
                     }
                 });
             }
@@ -307,6 +362,7 @@ public class MainActivity extends Activity {
                     public void run() {
                         refreshShelf();
                         refreshHistory();
+                        refreshInfo();
                     }
                 });
             }
@@ -397,11 +453,30 @@ public class MainActivity extends Activity {
             toast(b.lockMsg);
             return;
         }
+        int f = getSharedPreferences("app", MODE_PRIVATE).getInt("exportFmt", 0);
+        if (f != 0) {
+            exportAs(b, f == 2);
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("导出格式")
+                .setItems(new String[]{"TXT 文本 (.txt)", "EPUB 电子书 (.epub)"}, new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        exportAs(b, which == 1);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    void exportAs(final Book b, final boolean epub) {
         toast("正在导出…");
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    final String path = Store.exportBook(MainActivity.this, b);
+                    final String path = epub
+                            ? Store.exportEpub(MainActivity.this, b)
+                            : Store.exportBook(MainActivity.this, b);
                     ui.post(new Runnable() {
                         public void run() {
                             toast(path != null ? "已导出：" + path : "导出失败");

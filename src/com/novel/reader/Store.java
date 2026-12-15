@@ -174,12 +174,12 @@ public class Store {
                 SQLiteDatabase db = SQLiteDatabase.openDatabase(dbf.getAbsolutePath(), null,
                         SQLiteDatabase.OPEN_READONLY);
                 Cursor c = db.rawQuery(
-                        "select book_id,book_name,book_author_name,book_status,book_word_count,N_READ_COUNT,book_update_time,intro from book_info",
+                        "select book_id,book_name,book_author_name,book_status,book_word_count,N_READ_COUNT,book_update_time,intro,book_cover_img_url from book_info",
                         null);
                 while (c.moveToNext()) {
                     meta.put(c.getString(0), new String[]{clean(c.getString(1)), clean(c.getString(2)),
                             clean(c.getString(3)), clean(c.getString(4)), clean(c.getString(5)),
-                            clean(c.getString(6)), clean(c.getString(7))});
+                            clean(c.getString(6)), clean(c.getString(7)), clean(c.getString(8))});
                 }
                 c.close();
                 Cursor tc = db.rawQuery("select name from sqlite_master where type='table' and name like 'book_catalog_%'", null);
@@ -252,8 +252,8 @@ public class Store {
                 b.reads = m[4];
                 b.update = m[5];
                 b.intro = m[6];
+                b.coverUrl = m[7];
             }
-            b.coverUrl = "http://img-tailor.11222.cn/bcv/big/" + e.getKey() + ".jpg";
             List<TreeMap<Integer, File>> maps = new ArrayList<TreeMap<Integer, File>>(e.getValue().values());
             Collections.sort(maps, new Comparator<TreeMap<Integer, File>>() {
                 public int compare(TreeMap<Integer, File> a, TreeMap<Integer, File> b2) {
@@ -893,6 +893,109 @@ public class Store {
         File check = new File(out);
         if (check.length() > 0) return out;
         // 无 root 时退回应用外部目录
+        File ext = ctx.getExternalFilesDir(null);
+        if (ext != null) {
+            File f2 = new File(ext, fname);
+            copy(new FileInputStream(tmp), f2);
+            return f2.getAbsolutePath();
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------ EPUB 导出
+
+    static String esc(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&apos;");
+    }
+
+    static void zipPut(java.util.zip.ZipOutputStream zos, String name, String content) throws IOException {
+        zos.putNextEntry(new java.util.zip.ZipEntry(name));
+        zos.write(content.getBytes("UTF-8"));
+        zos.closeEntry();
+    }
+
+    public static String exportEpub(Context ctx, Book b) throws Exception {
+        if (b.locked) throw new IOException(b.lockMsg);
+        if (b.lazy) ensureFanqieChapters(b);
+        String safeName = b.name.replaceAll("[\\\\/:*?\"<>|]", "_");
+        String safeAuthor = b.author.replaceAll("[\\\\/:*?\"<>|]", "_");
+        String fname = safeName + (safeAuthor.length() > 0 ? " - " + safeAuthor : "") + ".epub";
+        File tmp = new File(ctx.getCacheDir(), fname);
+        String uid = "urn:uuid:" + java.util.UUID.nameUUIDFromBytes((b.id + "|" + b.name).getBytes("UTF-8"));
+        java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(new FileOutputStream(tmp));
+        try {
+            byte[] mime = "application/epub+zip".getBytes("UTF-8");
+            java.util.zip.ZipEntry me = new java.util.zip.ZipEntry("mimetype");
+            me.setMethod(java.util.zip.ZipEntry.STORED);
+            me.setSize(mime.length);
+            me.setCompressedSize(mime.length);
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(mime);
+            me.setCrc(crc.getValue());
+            zos.putNextEntry(me);
+            zos.write(mime);
+            zos.closeEntry();
+
+            zipPut(zos, "META-INF/container.xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                            + "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+                            + "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>");
+
+            StringBuilder manifest = new StringBuilder();
+            StringBuilder spine = new StringBuilder();
+            StringBuilder nav = new StringBuilder();
+            int n = 0;
+            for (int i = 0; i < b.chapters.size(); i++) {
+                String title = b.chapters.get(i).title;
+                StringBuilder body = new StringBuilder();
+                try {
+                    for (String line : chapterText(b, i).split("\n")) {
+                        String t = line.replace('\u3000', ' ').trim();
+                        if (t.length() > 0) body.append("<p>").append(esc(t)).append("</p>\n");
+                    }
+                } catch (Throwable ignored) {
+                }
+                String id = "ch" + i;
+                zipPut(zos, "OEBPS/text/" + id + ".xhtml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                + "<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>"
+                                + esc(title) + "</title><meta charset=\"utf-8\"/></head><body>\n<h2>"
+                                + esc(title) + "</h2>\n" + body + "</body></html>\n");
+                manifest.append("<item id=\"").append(id).append("\" href=\"text/").append(id)
+                        .append(".xhtml\" media-type=\"application/xhtml+xml\"/>\n");
+                spine.append("<itemref idref=\"").append(id).append("\"/>\n");
+                nav.append("<navPoint id=\"nav").append(i).append("\" playOrder=\"").append(i + 1)
+                        .append("\"><navLabel><text>").append(esc(title)).append("</text></navLabel><content src=\"text/")
+                        .append(id).append(".xhtml\"/></navPoint>\n");
+                n++;
+            }
+
+            zipPut(zos, "OEBPS/toc.ncx",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                            + "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head>"
+                            + "<meta name=\"dtb:uid\" content=\"" + uid + "\"/></head><docTitle><text>"
+                            + esc(b.name) + "</text></docTitle><navMap>\n" + nav + "</navMap></ncx>");
+
+            zipPut(zos, "OEBPS/content.opf",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                            + "<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"BookId\" version=\"2.0\">\n"
+                            + "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n"
+                            + "<dc:title>" + esc(b.name) + "</dc:title>\n"
+                            + "<dc:creator opf:role=\"aut\">" + esc(b.author) + "</dc:creator>\n"
+                            + "<dc:language>zh-CN</dc:language>\n"
+                            + "<dc:identifier id=\"BookId\">" + uid + "</dc:identifier>\n"
+                            + "</metadata>\n<manifest>\n<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n"
+                            + manifest + "</manifest>\n<spine toc=\"ncx\">\n" + spine + "</spine>\n</package>\n");
+        } finally {
+            zos.close();
+        }
+        String dir = "/storage/emulated/0/Novel";
+        String out = dir + "/" + fname;
+        su("mkdir -p " + q(dir) + "; cp -f " + q(tmp.getAbsolutePath()) + " " + q(out) + "; chmod 666 " + q(out));
+        File check = new File(out);
+        if (check.length() > 0) return out;
         File ext = ctx.getExternalFilesDir(null);
         if (ext != null) {
             File f2 = new File(ext, fname);

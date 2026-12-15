@@ -484,11 +484,30 @@ public class ReaderActivity extends Activity {
     }
 
     void doExport() {
+        int f = getSharedPreferences("app", MODE_PRIVATE).getInt("exportFmt", 0);
+        if (f != 0) {
+            exportAs(f == 2);
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("导出格式")
+                .setItems(new String[]{"TXT 文本 (.txt)", "EPUB 电子书 (.epub)"}, new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        exportAs(which == 1);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    void exportAs(final boolean epub) {
         toast("正在导出…");
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    final String path = Store.exportBook(ReaderActivity.this, book);
+                    final String path = epub
+                            ? Store.exportEpub(ReaderActivity.this, book)
+                            : Store.exportBook(ReaderActivity.this, book);
                     ui.post(new Runnable() {
                         public void run() {
                             toast(path != null ? "已导出：" + path : "导出失败");
