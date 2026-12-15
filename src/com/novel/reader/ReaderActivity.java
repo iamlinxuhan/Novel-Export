@@ -67,7 +67,7 @@ public class ReaderActivity extends Activity {
         book = Store.BY_ID.get(id);
         if (book == null) {
             try {
-                Store.scan(this);
+                Store.scanFast(this);
             } catch (Throwable ignored) {
             }
             book = Store.BY_ID.get(id);
@@ -450,13 +450,24 @@ public class ReaderActivity extends Activity {
         }
     }
 
-    void showChapter(int idx) {
+    void showChapter(final int idx) {
         if (book.chapters.isEmpty()) {
-            if (book.lazy) Store.ensureFanqieChapters(book);
-            if (book.chapters.isEmpty()) {
+            if (book.lazy) {
+                toast("正在加载目录…");
+                new Thread(new Runnable() {
+                    public void run() {
+                        Store.ensureFanqieChapters(book);
+                        ui.post(new Runnable() {
+                            public void run() {
+                                showChapter(idx);
+                            }
+                        });
+                    }
+                }).start();
+            } else {
                 toast("章节加载失败");
-                return;
             }
+            return;
         }
         if (idx < 0 || idx >= book.chapters.size()) return;
         index = idx;
@@ -876,7 +887,24 @@ public class ReaderActivity extends Activity {
 
     void showToc() {
         if (settingsHost != null) return;
-        if (book.chapters.isEmpty() && book.lazy) Store.ensureFanqieChapters(book);
+        if (book.chapters.isEmpty()) {
+            if (book.lazy) {
+                toast("目录加载中…");
+                new Thread(new Runnable() {
+                    public void run() {
+                        Store.ensureFanqieChapters(book);
+                        ui.post(new Runnable() {
+                            public void run() {
+                                showToc();
+                            }
+                        });
+                    }
+                }).start();
+            } else {
+                toast("目录加载失败");
+            }
+            return;
+        }
         boolean light = theme == 1 || theme == 2;
         int pbg = light ? 0xA6F5EFE0 : 0xA61E1E1E;
         int ptext = light ? 0xFF2B2B2B : 0xFFEEEEEE;

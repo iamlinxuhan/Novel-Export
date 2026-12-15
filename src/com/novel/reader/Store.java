@@ -50,10 +50,24 @@ public class Store {
         String[] bins = new String[]{"su", "/system/bin/su", "/system/xbin/su"};
         for (String bin : bins) {
             try {
-                Process p = new ProcessBuilder(bin, "-c", cmd).redirectErrorStream(true).start();
-                String out = readAll(p.getInputStream());
-                p.waitFor();
-                return out;
+                final Process p = new ProcessBuilder(bin, "-c", cmd).redirectErrorStream(true).start();
+                final String[] out = new String[]{""};
+                Thread reader = new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            out[0] = readAll(p.getInputStream());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                reader.start();
+                boolean done = p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS);
+                if (!done) {
+                    p.destroy();
+                    return "";
+                }
+                reader.join(1500);
+                return out[0];
             } catch (Exception ignored) {
             }
         }
@@ -113,8 +127,19 @@ public class Store {
 
     // ------------------------------------------------------------ 扫描入口
 
+    static volatile boolean SYNC = true;
+
     public static synchronized void scan(Context ctx) {
         rootOk = su("id").contains("uid=0");
+        doScan(ctx, true);
+    }
+
+    public static synchronized void scanFast(Context ctx) {
+        doScan(ctx, false);
+    }
+
+    static void doScan(Context ctx, boolean sync) {
+        SYNC = sync;
         List<Book> tmp = new ArrayList<Book>();
         OUT = tmp;
         try {
@@ -162,14 +187,16 @@ public class Store {
         File base = new File(ctx.getCacheDir(), "shuqi");
         File dst = new File(base, "chapter");
         File dbf = new File(base, "shuqi.db");
-        String cmd = "mkdir -p " + q(base.getAbsolutePath())
-                + "; rm -rf " + q(dst.getAbsolutePath())
-                + "; mkdir -p " + q(dst.getAbsolutePath())
-                + "; cp -r /data/data/com.shuqi.controller/files/chapter/. " + q(dst.getAbsolutePath()) + "/ 2>/dev/null"
-                + "; chmod -R 777 " + q(dst.getAbsolutePath())
-                + "; cp -f /data/data/com.shuqi.controller/databases/ishuqi_unen.db " + q(dbf.getAbsolutePath()) + " 2>/dev/null"
-                + "; chmod 666 " + q(dbf.getAbsolutePath());
-        su(cmd);
+        String dstQ = q(dst.getAbsolutePath());
+        String cmd = "mkdir -p " + q(base.getAbsolutePath()) + "; mkdir -p " + dstQ + "; "
+                + "for u in /data/data/com.shuqi.controller/files/chapter/*/; do "
+                + "un=$(basename \"$u\"); mkdir -p " + dstQ + "/\"$un\"; "
+                + "for b in \"$u\"*/; do bn=$(basename \"$b\"); mkdir -p " + dstQ + "/\"$un\"/\"$bn\"; "
+                + "for f in \"$b\"*.sqc; do [ -e \"$f\" ] || continue; fn=$(basename \"$f\"); "
+                + "[ -e " + dstQ + "/\"$un\"/\"$bn\"/\"$fn\" ] || cp \"$f\" " + dstQ + "/\"$un\"/\"$bn\"/\"$fn\"; done; done; done; "
+                + "chmod -R 777 " + dstQ + "; "
+                + "cp -f /data/data/com.shuqi.controller/databases/ishuqi_unen.db " + q(dbf.getAbsolutePath()) + " 2>/dev/null; chmod 666 " + q(dbf.getAbsolutePath());
+        if (SYNC) su(cmd);
         if (!dst.exists()) return;
 
         Map<String, String[]> meta = new HashMap<String, String[]>();
@@ -290,9 +317,11 @@ public class Store {
         File base = new File(ctx.getCacheDir(), "qimao");
         base.mkdirs();
         File db = new File(base, "km-book-db");
-        su("cp -f /data/data/com.kmxs.reader/databases/km-book-db " + q(db.getAbsolutePath())
-                + "; cp -f /data/data/com.kmxs.reader/databases/km-book-db-wal " + q(db.getAbsolutePath() + "-wal")
-                + " 2>/dev/null; chmod 666 " + q(db.getAbsolutePath()));
+        if (SYNC) {
+            su("cp -f /data/data/com.kmxs.reader/databases/km-book-db " + q(db.getAbsolutePath())
+                    + "; cp -f /data/data/com.kmxs.reader/databases/km-book-db-wal " + q(db.getAbsolutePath() + "-wal")
+                    + " 2>/dev/null; chmod 666 " + q(db.getAbsolutePath()));
+        }
         if (!db.isFile() || db.length() == 0) return;
         SQLiteDatabase s = null;
         try {
@@ -334,9 +363,11 @@ public class Store {
         // 1) 密钥（MMKV：key_<版本>=32位hex）
         File keysDir = new File(base, "keys");
         keysDir.mkdirs();
-        su("rm -f " + q(keysDir.getAbsolutePath()) + "/* 2>/dev/null"
+if (SYNC) {
+                    su("rm -f " + q(keysDir.getAbsolutePath()) + "/* 2>/dev/null"
                 + "; cp /data/data/com.dragon.read/files/mmkv/prefix_public_crypt_key_kv_* " + q(keysDir.getAbsolutePath()) + "/ 2>/dev/null"
                 + "; chmod 666 " + q(keysDir.getAbsolutePath()) + "/* 2>/dev/null");
+        }
         FANQIE_KEYS.clear();
         File[] kfs = keysDir.listFiles();
         if (kfs != null) {
@@ -380,7 +411,7 @@ public class Store {
                 + "for f in \"$d\"/*; do b=$(basename \"$f\"); "
                 + "[ -e " + rootQ + "/\"$n\"/\"$b\" ] || cp \"$f\" " + rootQ + "/\"$n\"/\"$b\"; done; "
                 + "done; chmod -R 777 " + rootQ;
-        su(sync);
+        if (SYNC) su(sync);
 
         File[] bds = userRoot.listFiles();
         if (bds == null) return;
@@ -461,9 +492,44 @@ public class Store {
     }
 
     /** 打开番茄书时补全章节目录 */
-    public static synchronized void ensureFanqieChapters(Book b) {
+    public static void ensureFanqieChapters(Book b) {
+        synchronized (b) {
+            if (!b.lazy || b.dir == null) return;
+            doEnsureFanqieChapters(b);
+        }
+    }
+
+    static void doEnsureFanqieChapters(Book b) {
         if (!b.lazy || b.dir == null) return;
         File[] fs = b.dir.listFiles();
+        int fileCount = 0;
+        if (fs != null) {
+            for (File f : fs) if (f.isFile() && f.length() > 100) fileCount++;
+        }
+        File cc = new File(b.dir.getParentFile(), ".ch_" + b.dir.getName() + ".tsv");
+        if (cc.isFile() && cc.length() > 0 && fs != null) {
+            try {
+                List<Book.Chapter> cached = new ArrayList<Book.Chapter>();
+                for (String line : readAll(new FileInputStream(cc)).split("\n")) {
+                    String[] p = line.split("\t");
+                    if (p.length < 5) continue;
+                    Book.Chapter ch = new Book.Chapter();
+                    ch.title = p[0];
+                    ch.file = new File(p[1]);
+                    ch.encrypted = true;
+                    ch.version = parseInt(p[2], 0);
+                    ch.contentType = parseInt(p[3], 2);
+                    ch.compress = parseInt(p[4], 1);
+                    if (ch.file.isFile()) cached.add(ch);
+                }
+                if (cached.size() > 0 && cached.size() >= fileCount - 3) {
+                    b.chapters = cached;
+                    b.lazy = false;
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         List<Book.Chapter> list = new ArrayList<Book.Chapter>();
         if (fs != null) {
             for (File f : fs) {
@@ -494,6 +560,18 @@ public class Store {
                 return chapterNo(a.title) - chapterNo(b2.title);
             }
         });
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (Book.Chapter ch : list) {
+                sb.append(ch.title).append('\t').append(ch.file.getAbsolutePath()).append('\t')
+                        .append(ch.version).append('\t').append(ch.contentType).append('\t')
+                        .append(ch.compress).append('\n');
+            }
+            FileOutputStream fo = new FileOutputStream(cc);
+            fo.write(sb.toString().getBytes("UTF-8"));
+            fo.close();
+        } catch (Throwable ignored) {
+        }
         b.chapters = list;
         b.lazy = false;
     }

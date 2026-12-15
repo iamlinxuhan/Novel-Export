@@ -337,10 +337,24 @@ public class MainActivity extends Activity {
     void scan() {
         if (scanning) return;
         scanning = true;
-        toast("正在扫描…");
+        statusText.setText("加载中…");
         new Thread(new Runnable() {
             public void run() {
-                Store.scan(MainActivity.this);
+                try {
+                    Store.scanFast(MainActivity.this);
+                } catch (Throwable ignored) {
+                }
+                ui.post(new Runnable() {
+                    public void run() {
+                        refreshShelf();
+                        refreshHistory();
+                        refreshInfo();
+                    }
+                });
+                try {
+                    Store.scan(MainActivity.this);
+                } catch (Throwable ignored) {
+                }
                 ui.post(new Runnable() {
                     public void run() {
                         scanning = false;
@@ -376,7 +390,12 @@ public class MainActivity extends Activity {
         }
         adapter = new BookAdapter(list);
         grid.setAdapter(adapter);
-        statusText.setText((Store.rootOk ? "root ✓  " : "root ✗  ") + list.size() + " 本" + ("txt".equals(filter) ? "（右上角 ＋ 导入）" : ""));
+        String cnt = list.size() + " 本" + ("txt".equals(filter) ? "（右上角 ＋ 导入）" : "");
+        if (scanning) {
+            statusText.setText(cnt + " · 同步中…");
+        } else {
+            statusText.setText((Store.rootOk ? "root ✓  " : "root ✗  ") + cnt);
+        }
     }
 
     final List<Book> historyBooks = new ArrayList<Book>();
