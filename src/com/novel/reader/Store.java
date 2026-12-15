@@ -1,0 +1,880 @@
+package com.novel.reader;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** 多来源扫描 / 导入 / 封面 / 进度 */
+public class Store {
+
+    public static final List<Book> BOOKS = new ArrayList<Book>();
+    public static final Map<String, Book> BY_ID = new HashMap<String, Book>();
+    public static volatile boolean scanned = false;
+
+    static final byte SHUQI_KEY = 0x37;
+    static final String COMMON =
+            "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感";
+    static final Pattern CHAP = Pattern.compile(
+            "^(?:第\\s*[0-9０-９零一二三四五六七八九十百千万两〇]+\\s*[章节回卷部集篇]|Chapter\\s+\\d+|序章|楔子|前言|引子|尾声|后记).{0,30}$");
+
+    // ------------------------------------------------------------ 基础工具
+
+    public static String su(String cmd) {
+        String[] bins = new String[]{"su", "/system/bin/su", "/system/xbin/su"};
+        for (String bin : bins) {
+            try {
+                Process p = new ProcessBuilder(bin, "-c", cmd).redirectErrorStream(true).start();
+                String out = readAll(p.getInputStream());
+                p.waitFor();
+                return out;
+            } catch (Exception ignored) {
+            }
+        }
+        return "";
+    }
+
+    public static String readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        return new String(bos.toByteArray(), "UTF-8");
+    }
+
+    public static byte[] readBytes(File f) throws IOException {
+        FileInputStream in = new FileInputStream(f);
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream((int) Math.max(256, f.length()));
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+
+    public static void copy(InputStream in, File out) throws IOException {
+        FileOutputStream fos = new FileOutputStream(out);
+        try {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        } finally {
+            fos.close();
+        }
+    }
+
+    public static String q(String s) {
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
+    static String clean(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        if (t.equalsIgnoreCase("none") || t.equalsIgnoreCase("null")) return "";
+        return t;
+    }
+
+    static int parseInt(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    // ------------------------------------------------------------ 扫描入口
+
+    public static synchronized void scan(Context ctx) {
+        BOOKS.clear();
+        BY_ID.clear();
+        try {
+            scanShuqi(ctx);
+        } catch (Throwable ignored) {
+        }
+        try {
+            scanTxt(ctx);
+        } catch (Throwable ignored) {
+        }
+        try {
+            scanQimao(ctx);
+        } catch (Throwable ignored) {
+        }
+        try {
+            scanFanqie(ctx);
+        } catch (Throwable ignored) {
+        }
+        Collections.sort(BOOKS, new Comparator<Book>() {
+            public int compare(Book a, Book b) {
+                int d = b.count() - a.count();
+                if (d != 0) return d;
+                return a.name.compareTo(b.name);
+            }
+        });
+        for (Book b : BOOKS) BY_ID.put(b.id, b);
+        scanned = true;
+    }
+
+    public static List<Book> bySource(String source) {
+        List<Book> out = new ArrayList<Book>();
+        for (Book b : BOOKS) {
+            if ("all".equals(source) || source.equals(b.source)) out.add(b);
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------ 书旗
+
+    static void scanShuqi(Context ctx) throws Exception {
+        File base = new File(ctx.getCacheDir(), "shuqi");
+        File dst = new File(base, "chapter");
+        File dbf = new File(base, "shuqi.db");
+        String cmd = "mkdir -p " + q(base.getAbsolutePath())
+                + "; rm -rf " + q(dst.getAbsolutePath())
+                + "; mkdir -p " + q(dst.getAbsolutePath())
+                + "; cp -r /data/data/com.shuqi.controller/files/chapter/. " + q(dst.getAbsolutePath()) + "/ 2>/dev/null"
+                + "; chmod -R 777 " + q(dst.getAbsolutePath())
+                + "; cp -f /data/data/com.shuqi.controller/databases/ishuqi_unen.db " + q(dbf.getAbsolutePath()) + " 2>/dev/null"
+                + "; chmod 666 " + q(dbf.getAbsolutePath());
+        su(cmd);
+        if (!dst.exists()) return;
+
+        Map<String, String[]> meta = new HashMap<String, String[]>();
+        Map<String, Map<Integer, String>> titles = new HashMap<String, Map<Integer, String>>();
+        if (dbf.isFile() && dbf.length() > 0) {
+            try {
+                SQLiteDatabase db = SQLiteDatabase.openDatabase(dbf.getAbsolutePath(), null,
+                        SQLiteDatabase.OPEN_READONLY);
+                Cursor c = db.rawQuery(
+                        "select book_id,book_name,book_author_name,book_status,book_word_count,N_READ_COUNT,book_update_time,intro from book_info",
+                        null);
+                while (c.moveToNext()) {
+                    meta.put(c.getString(0), new String[]{clean(c.getString(1)), clean(c.getString(2)),
+                            clean(c.getString(3)), clean(c.getString(4)), clean(c.getString(5)),
+                            clean(c.getString(6)), clean(c.getString(7))});
+                }
+                c.close();
+                Cursor tc = db.rawQuery("select name from sqlite_master where type='table' and name like 'book_catalog_%'", null);
+                List<String> tabs = new ArrayList<String>();
+                while (tc.moveToNext()) tabs.add(tc.getString(0));
+                tc.close();
+                for (String t : tabs) {
+                    Cursor cc = db.rawQuery("select book_id,chapter_id,chapter_name,oid from " + t, null);
+                    while (cc.moveToNext()) {
+                        String bid = cc.getString(0);
+                        int cid = parseInt(cc.getString(1), -1);
+                        if (cid < 0) continue;
+                        Map<Integer, String> m = titles.get(bid);
+                        if (m == null) {
+                            m = new HashMap<Integer, String>();
+                            titles.put(bid, m);
+                        }
+                        String nm = clean(cc.getString(2));
+                        if (nm.length() > 0) m.put(Integer.valueOf(cid), nm);
+                    }
+                    cc.close();
+                }
+                db.close();
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // 账号 -> 书籍 -> 章节文件
+        Map<String, Map<String, TreeMap<Integer, File>>> perUser =
+                new HashMap<String, Map<String, TreeMap<Integer, File>>>();
+        File[] users = dst.listFiles();
+        if (users == null) return;
+        for (File u : users) {
+            if (!u.isDirectory()) continue;
+            File[] bdirs = u.listFiles();
+            if (bdirs == null) continue;
+            for (File bd : bdirs) {
+                if (!bd.isDirectory()) continue;
+                File[] fs = bd.listFiles();
+                if (fs == null) continue;
+                TreeMap<Integer, File> map = new TreeMap<Integer, File>();
+                for (File f : fs) {
+                    String nm = f.getName();
+                    if (!nm.endsWith(".sqc")) continue;
+                    int cid = parseInt(nm.substring(0, nm.length() - 4), -1);
+                    if (cid < 0) continue;
+                    map.put(Integer.valueOf(cid), f);
+                }
+                if (map.isEmpty()) continue;
+                Map<String, TreeMap<Integer, File>> m = perUser.get(bd.getName());
+                if (m == null) {
+                    m = new HashMap<String, TreeMap<Integer, File>>();
+                    perUser.put(bd.getName(), m);
+                }
+                m.put(u.getName(), map);
+            }
+        }
+
+        for (Map.Entry<String, Map<String, TreeMap<Integer, File>>> e : perUser.entrySet()) {
+            Book b = new Book();
+            b.id = "shuqi_" + e.getKey();
+            b.source = "shuqi";
+            b.name = e.getKey();
+            String[] m = meta.get(e.getKey());
+            if (m != null) {
+                if (m[0].length() > 0) b.name = m[0];
+                b.author = m[1];
+                b.state = m[2];
+                b.words = m[3];
+                b.reads = m[4];
+                b.update = m[5];
+                b.intro = m[6];
+            }
+            b.coverUrl = "http://img-tailor.11222.cn/bcv/big/" + e.getKey() + ".jpg";
+            List<TreeMap<Integer, File>> maps = new ArrayList<TreeMap<Integer, File>>(e.getValue().values());
+            Collections.sort(maps, new Comparator<TreeMap<Integer, File>>() {
+                public int compare(TreeMap<Integer, File> a, TreeMap<Integer, File> b2) {
+                    return b2.size() - a.size();
+                }
+            });
+            TreeMap<Integer, File> merged = new TreeMap<Integer, File>();
+            for (TreeMap<Integer, File> mm : maps) {
+                for (Map.Entry<Integer, File> ce : mm.entrySet()) {
+                    if (!merged.containsKey(ce.getKey())) merged.put(ce.getKey(), ce.getValue());
+                }
+            }
+            Map<Integer, String> tmap = titles.get(e.getKey());
+            for (Map.Entry<Integer, File> ce : merged.entrySet()) {
+                Book.Chapter ch = new Book.Chapter();
+                ch.file = ce.getValue();
+                ch.encrypted = true;
+                String t = tmap != null ? tmap.get(ce.getKey()) : null;
+                ch.title = (t != null && t.length() > 0) ? t : ("第" + (b.chapters.size() + 1) + "章");
+                b.chapters.add(ch);
+            }
+            BOOKS.add(b);
+        }
+    }
+
+    // ------------------------------------------------------------ 七猫（仅元数据，正文加密）
+
+    static void scanQimao(Context ctx) throws Exception {
+        File base = new File(ctx.getCacheDir(), "qimao");
+        base.mkdirs();
+        File db = new File(base, "km-book-db");
+        su("cp -f /data/data/com.kmxs.reader/databases/km-book-db " + q(db.getAbsolutePath())
+                + "; cp -f /data/data/com.kmxs.reader/databases/km-book-db-wal " + q(db.getAbsolutePath() + "-wal")
+                + " 2>/dev/null; chmod 666 " + q(db.getAbsolutePath()));
+        if (!db.isFile() || db.length() == 0) return;
+        SQLiteDatabase s = null;
+        try {
+            s = SQLiteDatabase.openDatabase(db.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            Cursor c = s.rawQuery(
+                    "select book_id,book_name,book_author,book_image_link,book_download_state,whole_downloaded_chapter_num,is_finished,cloud_total_chapter_num,latest_chapter_title,book_corner from books",
+                    null);
+            while (c.moveToNext()) {
+                Book b = new Book();
+                b.id = "qimao_" + c.getString(0);
+                b.source = "qimao";
+                b.name = clean(c.getString(1));
+                b.author = clean(c.getString(2));
+                b.coverUrl = clean(c.getString(3));
+                b.locked = true;
+                b.lockMsg = "七猫本地章节为加密存储（base64 + 密文），当前版本暂无法离线解密";
+                int total = parseInt(c.getString(5), 0);
+                if (total <= 0) total = parseInt(c.getString(7), 0);
+                b.words = parseInt(c.getString(6), 0) == 1 ? "已完结" : "连载中";
+                b.state = b.words;
+                b.words = "";
+                b.chapters.add(new Book.Chapter()); // 占位，保证有章节计数
+                BOOKS.add(b);
+            }
+            c.close();
+        } finally {
+            if (s != null) s.close();
+        }
+    }
+
+    // ------------------------------------------------------------ 番茄（仅元数据，正文加密）
+
+    static final Map<Integer, String> FANQIE_KEYS = new HashMap<Integer, String>();
+
+    static void scanFanqie(Context ctx) throws Exception {
+        File base = new File(ctx.getCacheDir(), "fanqie");
+        base.mkdirs();
+
+        // 1) 密钥（MMKV：key_<版本>=32位hex）
+        File keysDir = new File(base, "keys");
+        keysDir.mkdirs();
+        su("rm -f " + q(keysDir.getAbsolutePath()) + "/* 2>/dev/null"
+                + "; cp /data/data/com.dragon.read/files/mmkv/prefix_public_crypt_key_kv_* " + q(keysDir.getAbsolutePath()) + "/ 2>/dev/null"
+                + "; chmod 666 " + q(keysDir.getAbsolutePath()) + "/* 2>/dev/null");
+        FANQIE_KEYS.clear();
+        File[] kfs = keysDir.listFiles();
+        if (kfs != null) {
+            for (File kf : kfs) parseFanqieKeys(kf);
+        }
+
+        // 2) 元数据（item_cache 里有书名/作者/封面）
+        File cache = new File(base, "item_cache");
+        cache.mkdirs();
+        File[] old = cache.listFiles();
+        if (old == null || old.length == 0) {
+            su("mkdir -p " + q(cache.getAbsolutePath())
+                    + "; cp -r /data/data/com.dragon.read/files/0/prefix_public_item_cache/. " + q(cache.getAbsolutePath()) + "/ 2>/dev/null"
+                    + "; chmod -R 777 " + q(cache.getAbsolutePath()));
+        }
+        Map<String, String[]> meta = new HashMap<String, String[]>();
+        File[] mfs = cache.listFiles();
+        if (mfs != null) {
+            for (File f : mfs) {
+                if (!f.getName().endsWith(".0")) continue;
+                try {
+                    JSONObject j = new JSONObject(readAll(new FileInputStream(f)));
+                    String bid = clean(j.optString("book_id"));
+                    if (bid.length() == 0) continue;
+                    meta.put(bid, new String[]{clean(j.optString("book_name")),
+                            clean(j.optString("author")), clean(j.optString("thumb_url")),
+                            clean(j.optString("abstract"))});
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        // 3) 已下载书籍目录（按用户）
+        String listing = su("ls -d /data/data/com.dragon.read/files/*/prefix_public_[0-9]* 2>/dev/null");
+        File userRoot = new File(base, "user");
+        userRoot.mkdirs();
+        StringBuilder cp = new StringBuilder();
+        for (String line : listing.split("\n")) {
+            line = line.trim();
+            if (line.length() == 0) continue;
+            String nm = line.substring(line.lastIndexOf('/') + 1);
+            File dst = new File(userRoot, nm);
+            if (!dst.exists()) {
+                cp.append("cp -r ").append(q(line)).append(' ').append(q(userRoot.getAbsolutePath())).append("/ 2>/dev/null;");
+            }
+        }
+        if (cp.length() > 0) {
+            su(cp.toString() + " chmod -R 777 " + q(userRoot.getAbsolutePath()));
+        }
+
+        File[] bds = userRoot.listFiles();
+        if (bds == null) return;
+        for (File bd : bds) {
+            if (!bd.isDirectory()) continue;
+            String nm = bd.getName();
+            if (!nm.startsWith("prefix_public_")) continue;
+            String bid = nm.substring("prefix_public_".length());
+            if (!bid.matches("[0-9]+")) continue;
+            File[] fs = bd.listFiles();
+            if (fs == null) continue;
+            int cnt = 0;
+            String firstFile = null;
+            for (File f : fs) {
+                if (f.isFile() && f.length() > 100) {
+                    cnt++;
+                    if (firstFile == null) firstFile = f.getAbsolutePath();
+                }
+            }
+            if (cnt == 0) continue;
+
+            Book b = new Book();
+            b.id = "fanqie_" + bid;
+            b.source = "fanqie";
+            b.dir = bd;
+            b.lazy = true;
+            b.lazyCount = cnt;
+            b.name = "番茄 " + bid;
+            String[] mm = meta.get(bid);
+            if (mm != null) {
+                if (mm[0].length() > 0) b.name = mm[0];
+                b.author = mm[1];
+                b.coverUrl = mm[2];
+                b.intro = mm[3];
+            }
+            if (b.author.isEmpty() && firstFile != null) {
+                try {
+                    byte[] d = readBytes(new File(firstFile));
+                    int idx = -1;
+                    for (int i = 0; i < d.length; i++) if (d[i] == '{') { idx = i; break; }
+                    if (idx >= 0) {
+                        JSONObject j = new JSONObject(new String(d, idx, d.length - idx, "UTF-8"));
+                        String bn = clean(j.optString("book_name"));
+                        if (bn.length() > 0) b.name = bn;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            BOOKS.add(b);
+        }
+    }
+
+    static void parseFanqieKeys(File f) {
+        try {
+            byte[] d = readBytes(f);
+            String s = new String(d, "ISO-8859-1");
+            Pattern p = Pattern.compile("key_([0-9]{3,})");
+            Matcher m = p.matcher(s);
+            while (m.find()) {
+                int pos = m.end();
+                long len = 0;
+                int shift = 0;
+                int q2 = pos;
+                while (q2 < d.length) {
+                    int bb = d[q2++] & 0xFF;
+                    len |= (long) (bb & 0x7F) << shift;
+                    if ((bb & 0x80) == 0) break;
+                    shift += 7;
+                }
+                if (len <= 0 || len > 200 || q2 + len > d.length) continue;
+                String val = s.substring(q2, (int) (q2 + len)).trim();
+                if (val.matches("[0-9A-Fa-f]{32}")) {
+                    FANQIE_KEYS.put(Integer.valueOf(Integer.parseInt(m.group(1))), val);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 打开番茄书时补全章节目录 */
+    public static synchronized void ensureFanqieChapters(Book b) {
+        if (!b.lazy || b.dir == null) return;
+        File[] fs = b.dir.listFiles();
+        List<Book.Chapter> list = new ArrayList<Book.Chapter>();
+        if (fs != null) {
+            for (File f : fs) {
+                if (!f.isFile() || f.length() < 50) continue;
+                try {
+                    byte[] d = readBytes(f);
+                    int idx = -1;
+                    for (int i = 0; i < d.length; i++) if (d[i] == '{') { idx = i; break; }
+                    if (idx < 0) continue;
+                    JSONObject j = new JSONObject(new String(d, idx, d.length - idx, "UTF-8"));
+                    Book.Chapter ch = new Book.Chapter();
+                    ch.file = f;
+                    ch.encrypted = true;
+                    ch.title = clean(j.optString("name"));
+                    ch.version = j.optInt("key_version", 0);
+                    ch.contentType = j.optInt("content_type", 2);
+                    ch.compress = j.optInt("compress_status", 1);
+                    if (ch.title.length() == 0) ch.title = clean(j.optString("chapter_id"));
+                    list.add(ch);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        Collections.sort(list, new Comparator<Book.Chapter>() {
+            public int compare(Book.Chapter a, Book.Chapter b2) {
+                return chapterNo(a.title) - chapterNo(b2.title);
+            }
+        });
+        b.chapters.clear();
+        b.chapters.addAll(list);
+        b.lazy = false;
+    }
+
+    static int chapterNo(String title) {
+        if (title == null) return Integer.MAX_VALUE;
+        Matcher m = Pattern.compile("第\\s*([0-9]+)\\s*章").matcher(title);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (Throwable ignored) {
+            }
+        }
+        return Integer.MAX_VALUE - 1;
+    }
+
+    static String fanqieText(Book.Chapter ch) throws IOException {
+        byte[] d = readBytes(ch.file);
+        int idx = -1;
+        for (int i = 0; i < d.length; i++) if (d[i] == '{') { idx = i; break; }
+        if (idx < 0) return "";
+        String js = new String(d, idx, d.length - idx, "UTF-8");
+        String content;
+        int version = ch.version;
+        int ctype = ch.contentType;
+        int compress = ch.compress;
+        try {
+            JSONObject j = new JSONObject(js);
+            content = j.optString("content", "");
+            if (version <= 0) version = j.optInt("key_version", 0);
+            if (ctype == 2 && j.has("content_type")) ctype = j.optInt("content_type", 2);
+            if (compress == 1 && j.has("compress_status")) compress = j.optInt("compress_status", 1);
+        } catch (Exception e) {
+            throw new IOException(e);
+        }
+        byte[] raw;
+        if (ctype == 2) {
+            raw = android.util.Base64.decode(content, android.util.Base64.DEFAULT);
+            String keyHex = FANQIE_KEYS.get(Integer.valueOf(version));
+            if (keyHex == null) {
+                throw new IOException("缺少番茄密钥 key_" + version);
+            }
+            byte[] key = hexToBytes(keyHex);
+            byte[] iv = java.util.Arrays.copyOfRange(raw, 0, 16);
+            try {
+                javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding");
+                c.init(javax.crypto.Cipher.DECRYPT_MODE,
+                        new javax.crypto.spec.SecretKeySpec(key, "AES"),
+                        new javax.crypto.spec.IvParameterSpec(iv));
+                raw = c.doFinal(raw, 16, raw.length - 16);
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
+        } else {
+            raw = content.getBytes("UTF-8");
+        }
+        if (compress == 1) raw = gunzip(raw);
+        return fanqieHtml(new String(raw, "UTF-8"));
+    }
+
+    static byte[] hexToBytes(String s) {
+        byte[] out = new byte[s.length() / 2];
+        for (int i = 0; i + 1 < s.length(); i += 2) {
+            out[i / 2] = (byte) Integer.parseInt(s.substring(i, i + 2), 16);
+        }
+        return out;
+    }
+
+    static byte[] gunzip(byte[] d) {
+        try {
+            if (d.length > 12 && (d[0] & 0xFF) == 0x1f && (d[1] & 0xFF) == 0x8b) {
+                int flags = d[3] & 0xFF;
+                int off = 10;
+                if ((flags & 4) != 0) {
+                    int xlen = (d[off] & 0xFF) | ((d[off + 1] & 0xFF) << 8);
+                    off += 2 + xlen;
+                }
+                if ((flags & 8) != 0) {
+                    while (off < d.length && d[off] != 0) off++;
+                    off++;
+                }
+                if ((flags & 16) != 0) {
+                    while (off < d.length && d[off] != 0) off++;
+                    off++;
+                }
+                if ((flags & 2) != 0) off += 2;
+                java.util.zip.Inflater inf = new java.util.zip.Inflater(true);
+                inf.setInput(d, off, d.length - off);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                while (!inf.finished()) {
+                    int n = inf.inflate(buf);
+                    if (n > 0) bos.write(buf, 0, n);
+                    else if (inf.needsInput() || inf.needsDictionary()) break;
+                }
+                inf.end();
+                return bos.toByteArray();
+            }
+        } catch (Throwable ignored) {
+        }
+        return d;
+    }
+
+    static String fanqieHtml(String html) {
+        String s = html.replaceAll("(?s)<h1.*?</h1>", "");
+        StringBuilder sb = new StringBuilder();
+        Matcher m = Pattern.compile("(?s)<blk[^>]*>(.*?)</blk>").matcher(s);
+        while (m.find()) {
+            String t = decodeEntities(m.group(1).replaceAll("<[^>]+>", "")).trim();
+            if (t.length() > 0) sb.append(t).append("\n");
+        }
+        if (sb.length() == 0) {
+            String t = decodeEntities(html.replaceAll("<[^>]+>", " ")).trim();
+            return t;
+        }
+        return sb.toString();
+    }
+
+    static String decodeEntities(String s) {
+        return s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+                .replace("&apos;", "'");
+    }
+
+    // ------------------------------------------------------------ TXT 导入
+
+    static void scanTxt(Context ctx) {
+        File root = new File(ctx.getFilesDir(), "txt");
+        File[] dirs = root.listFiles();
+        if (dirs == null) return;
+        for (File d : dirs) {
+            if (!d.isDirectory()) continue;
+            try {
+                File metaF = new File(d, "meta.txt");
+                String meta = metaF.exists() ? readAll(new FileInputStream(metaF)) : "";
+                String[] lines = meta.split("\n");
+                Book b = new Book();
+                b.id = "txt_" + d.getName();
+                b.source = "txt";
+                b.name = lines.length > 0 && lines[0].trim().length() > 0 ? lines[0].trim() : d.getName();
+                b.author = lines.length > 1 ? lines[1].trim() : "";
+                b.dir = d;
+                File tf = new File(d, "titles.txt");
+                String[] ts = tf.exists() ? readAll(new FileInputStream(tf)).split("\n") : new String[0];
+                File[] cs = d.listFiles();
+                if (cs == null) continue;
+                List<File> files = new ArrayList<File>();
+                for (File f : cs) {
+                    String n = f.getName();
+                    if (n.startsWith("c") && n.endsWith(".txt")) files.add(f);
+                }
+                Collections.sort(files, new Comparator<File>() {
+                    public int compare(File a, File b2) {
+                        return parseInt(a.getName().substring(1, a.getName().length() - 4), 0)
+                                - parseInt(b2.getName().substring(1, b2.getName().length() - 4), 0);
+                    }
+                });
+                int i = 0;
+                for (File f : files) {
+                    Book.Chapter ch = new Book.Chapter();
+                    ch.file = f;
+                    ch.title = i < ts.length ? ts[i] : ("第" + (i + 1) + "章");
+                    b.chapters.add(ch);
+                    i++;
+                }
+                if (b.count() > 0) BOOKS.add(b);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static Book importTxt(Context ctx, Uri uri, String name) throws Exception {
+        InputStream in = ctx.getContentResolver().openInputStream(uri);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        copy(in, new File(ctx.getCacheDir(), "tmp_import.txt"));
+        in.close();
+        byte[] data = readBytes(new File(ctx.getCacheDir(), "tmp_import.txt"));
+        String text = decodeText(data);
+        String base = name == null ? "import" : name;
+        if (base.toLowerCase().endsWith(".txt")) base = base.substring(0, base.length() - 4);
+        Book b = new Book();
+        b.id = "txt_" + System.currentTimeMillis();
+        b.source = "txt";
+        b.name = base;
+        File dir = new File(new File(ctx.getFilesDir(), "txt"), b.id.substring(4));
+        dir.mkdirs();
+        b.dir = dir;
+
+        // 作者
+        String author = "";
+        String[] head = text.split("\n", 40);
+        for (String h : head) {
+            String t = h.trim();
+            if (t.startsWith("作者") && t.length() < 40) {
+                author = t.replace("：", ":").substring(t.indexOf(':') + 1).trim();
+                break;
+            }
+        }
+        b.author = author;
+
+        // 分章
+        List<String> titles = new ArrayList<String>();
+        List<StringBuilder> bodies = new ArrayList<StringBuilder>();
+        StringBuilder cur = new StringBuilder();
+        String[] lines = text.split("\n");
+        for (String line : lines) {
+            String t = line.trim();
+            if (t.length() > 0 && t.length() < 40 && CHAP.matcher(t).matches()) {
+                if (cur.length() > 0 || titles.size() > 0) {
+                    bodies.add(cur);
+                    cur = new StringBuilder();
+                }
+                titles.add(t);
+                continue;
+            }
+            if (cur.length() > 0) cur.append("\n");
+            cur.append(line);
+        }
+        bodies.add(cur);
+        if (titles.isEmpty()) {
+            titles.add(base);
+        } else if (bodies.size() > titles.size()) {
+            bodies.remove(0);
+        }
+        StringBuilder tsb = new StringBuilder();
+        for (int i = 0; i < titles.size(); i++) {
+            String body = i < bodies.size() ? bodies.get(i).toString() : "";
+            File f = new File(dir, "c" + i + ".txt");
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(body.getBytes("UTF-8"));
+            fos.close();
+            Book.Chapter ch = new Book.Chapter();
+            ch.file = f;
+            ch.title = titles.get(i);
+            b.chapters.add(ch);
+            if (i > 0) tsb.append('\n');
+            tsb.append(titles.get(i));
+        }
+        FileOutputStream mf = new FileOutputStream(new File(dir, "meta.txt"));
+        mf.write((b.name + "\n" + b.author).getBytes("UTF-8"));
+        mf.close();
+        FileOutputStream tf = new FileOutputStream(new File(dir, "titles.txt"));
+        tf.write(tsb.toString().getBytes("UTF-8"));
+        tf.close();
+        return b;
+    }
+
+    static String decodeText(byte[] data) {
+        try {
+            return new String(data, "UTF-8");
+        } catch (Throwable ignored) {
+        }
+        try {
+            return new String(data, "GB18030");
+        } catch (Throwable ignored) {
+        }
+        return new String(data, Charset.forName("UTF-8"));
+    }
+
+    // ------------------------------------------------------------ 正文读取
+
+    static final Map<String, Integer> KEY_CACHE = new HashMap<String, Integer>();
+
+    public static String chapterText(Book b, int index) throws IOException {
+        if (index < 0 || index >= b.count()) return "";
+        if (index < 0 || index >= b.chapters.size()) return "";
+        Book.Chapter ch = b.chapters.get(index);
+        if (ch.file == null) return "";
+        if ("fanqie".equals(b.source)) {
+            return fanqieText(ch);
+        }
+        if (!ch.encrypted) {
+            byte[] data = readBytes(ch.file);
+            return decodeText(data);
+        }
+        byte[] data = readBytes(ch.file);
+        String dir = ch.file.getParent();
+        Integer cached = KEY_CACHE.get(dir);
+        int k = cached != null ? cached : bestKey(data);
+        String s = decodeStrict(xor(data, k));
+        if (s == null) {
+            k = bestKey(data);
+            s = decodeStrict(xor(data, k));
+            if (s == null) s = new String(xor(data, SHUQI_KEY), "UTF-8");
+        }
+        if (dir != null) KEY_CACHE.put(dir, Integer.valueOf(k));
+        return s.replace("<br/>", "\n").replace("<br />", "\n").replace("<br>", "\n");
+    }
+
+    static byte[] xor(byte[] data, int k) {
+        byte[] t = new byte[data.length];
+        for (int i = 0; i < data.length; i++) t[i] = (byte) (data[i] ^ k);
+        return t;
+    }
+
+    static String decodeStrict(byte[] data) {
+        try {
+            return Charset.forName("UTF-8").newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(data)).toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static int bestKey(byte[] data) {
+        int n = Math.min(data.length, 2048);
+        byte[] sample = new byte[n];
+        System.arraycopy(data, 0, sample, 0, n);
+        int bestK = SHUQI_KEY & 0xFF;
+        int bestScore = -1;
+        for (int k = 0; k < 256; k++) {
+            String s = new String(xor(sample, k), Charset.forName("UTF-8"));
+            int score = 0;
+            for (int i = 0; i < s.length(); i++) {
+                char ch = s.charAt(i);
+                if (ch == '\uFFFD') score -= 40;
+                else if (COMMON.indexOf(ch) >= 0) score += 10;
+                else if (ch >= 0x4E00 && ch <= 0x9FFF) score += 1;
+                else if (ch == 0x3000 || ch == 0x3002 || ch == 0xFF0C || ch == 0xFF01) score += 2;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestK = k;
+            }
+        }
+        return bestK;
+    }
+
+    // ------------------------------------------------------------ 封面
+
+    public static File coverFile(Context ctx, Book b) {
+        File dir = new File(ctx.getCacheDir(), "covers");
+        dir.mkdirs();
+        File f = new File(dir, b.id.replaceAll("[^A-Za-z0-9]", "_") + ".jpg");
+        if (f.isFile() && f.length() > 0) return f;
+        if (b.coverUrl != null && b.coverUrl.startsWith("http")) {
+            if (download(b.coverUrl, f)) return f;
+        }
+        return null;
+    }
+
+    static boolean download(String url, File out) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setInstanceFollowRedirects(true);
+            if (c.getResponseCode() != 200) return false;
+            copy(c.getInputStream(), out);
+            return out.length() > 0;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    // ------------------------------------------------------------ 进度
+
+    public static void saveProgress(Context ctx, String bookId, int chapter, int page) {
+        SharedPreferences sp = ctx.getSharedPreferences("history", Context.MODE_PRIVATE);
+        sp.edit().putString(bookId, chapter + ":" + page + ":" + System.currentTimeMillis()).apply();
+    }
+
+    public static int[] loadProgress(Context ctx, String bookId) {
+        SharedPreferences sp = ctx.getSharedPreferences("history", Context.MODE_PRIVATE);
+        String v = sp.getString(bookId, "");
+        if (v == null || v.length() == 0) return new int[]{0, 0};
+        String[] p = v.split(":");
+        return new int[]{parseInt(p[0], 0), p.length > 1 ? parseInt(p[1], 0) : 0};
+    }
+
+    public static long lastRead(Context ctx, String bookId) {
+        SharedPreferences sp = ctx.getSharedPreferences("history", Context.MODE_PRIVATE);
+        String v = sp.getString(bookId, "");
+        if (v == null || v.length() == 0) return 0;
+        String[] p = v.split(":");
+        try {
+            return p.length > 2 ? Long.parseLong(p[2]) : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+}
