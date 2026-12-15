@@ -474,6 +474,8 @@ public class Store {
                     for (int i = 0; i < d.length; i++) if (d[i] == '{') { idx = i; break; }
                     if (idx < 0) continue;
                     JSONObject j = new JSONObject(new String(d, idx, d.length - idx, "UTF-8"));
+                    if (!j.has("content") || !j.has("chapter_id")) continue;
+                    if (j.optString("content", "").length() == 0) continue;
                     Book.Chapter ch = new Book.Chapter();
                     ch.file = f;
                     ch.encrypted = true;
