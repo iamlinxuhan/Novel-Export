@@ -363,7 +363,13 @@ public class MainActivity extends Activity {
                 int[] pos = Store.loadProgress(MainActivity.this, b.id);
                 long ts = Store.lastRead(MainActivity.this, b.id);
                 String time = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(ts));
-                t2.setText("读到 " + b.chapters.get(Math.min(pos[0], b.count() - 1)).title + "  ·  " + time);
+                String chapTitle = "未开始";
+                if (!b.chapters.isEmpty()) {
+                    chapTitle = b.chapters.get(Math.min(pos[0], b.chapters.size() - 1)).title;
+                } else if (b.lazy) {
+                    chapTitle = "第" + (pos[0] + 1) + "章";
+                }
+                t2.setText("读到 " + chapTitle + "  ·  " + time);
                 t2.setTextSize(12);
                 t2.setTextColor(SUB);
                 t2.setSingleLine(true);
