@@ -658,7 +658,7 @@ public class ReaderActivity extends Activity {
         }));
 
         // 顶部透明度
-        v.addView(sliderRow("顶部", 100, topTrans, new Fmt() {
+        v.addView(sliderRow("顶部透明度", 100, topTrans, new Fmt() {
             public String fmt(int value) {
                 return value + "%";
             }
@@ -671,7 +671,7 @@ public class ReaderActivity extends Activity {
         }));
 
         // 底部透明度
-        v.addView(sliderRow("底部", 100, bottomTrans, new Fmt() {
+        v.addView(sliderRow("底部透明度", 100, bottomTrans, new Fmt() {
             public String fmt(int value) {
                 return value + "%";
             }
@@ -826,7 +826,7 @@ public class ReaderActivity extends Activity {
         t.setText(text);
         t.setTextSize(14);
         t.setTextColor(panelSub);
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(54), -2));
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(84), -2));
         return t;
     }
 
