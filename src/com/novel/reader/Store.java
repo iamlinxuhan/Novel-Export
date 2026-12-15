@@ -36,6 +36,7 @@ public class Store {
     public static final Map<String, Book> BY_ID = new HashMap<String, Book>();
     public static volatile boolean scanned = false;
     public static volatile boolean rootOk = false;
+    static List<Book> OUT = BOOKS;
 
     static final byte SHUQI_KEY = 0x37;
     static final String COMMON =
@@ -114,8 +115,8 @@ public class Store {
 
     public static synchronized void scan(Context ctx) {
         rootOk = su("id").contains("uid=0");
-        BOOKS.clear();
-        BY_ID.clear();
+        List<Book> tmp = new ArrayList<Book>();
+        OUT = tmp;
         try {
             scanShuqi(ctx);
         } catch (Throwable ignored) {
@@ -132,14 +133,18 @@ public class Store {
             scanFanqie(ctx);
         } catch (Throwable ignored) {
         }
-        Collections.sort(BOOKS, new Comparator<Book>() {
+        Collections.sort(tmp, new Comparator<Book>() {
             public int compare(Book a, Book b) {
                 int d = b.count() - a.count();
                 if (d != 0) return d;
                 return a.name.compareTo(b.name);
             }
         });
+        BOOKS.clear();
+        BOOKS.addAll(tmp);
+        BY_ID.clear();
         for (Book b : BOOKS) BY_ID.put(b.id, b);
+        OUT = BOOKS;
         scanned = true;
     }
 
@@ -275,7 +280,7 @@ public class Store {
                 ch.title = (t != null && t.length() > 0) ? t : ("第" + (b.chapters.size() + 1) + "章");
                 b.chapters.add(ch);
             }
-            BOOKS.add(b);
+            OUT.add(b);
         }
     }
 
@@ -310,7 +315,7 @@ public class Store {
                 b.state = b.words;
                 b.words = "";
                 b.chapters.add(new Book.Chapter()); // 占位，保证有章节计数
-                BOOKS.add(b);
+                OUT.add(b);
             }
             c.close();
         } finally {
@@ -364,23 +369,18 @@ public class Store {
             }
         }
 
-        // 3) 已下载书籍目录（按用户）
-        String listing = su("ls -d /data/data/com.dragon.read/files/*/prefix_public_[0-9]* 2>/dev/null");
+        // 3) 增量同步已下载书籍目录：只补缺失文件，避免一次 cp 命令过长被截断
         File userRoot = new File(base, "user");
         userRoot.mkdirs();
-        StringBuilder cp = new StringBuilder();
-        for (String line : listing.split("\n")) {
-            line = line.trim();
-            if (line.length() == 0) continue;
-            String nm = line.substring(line.lastIndexOf('/') + 1);
-            File dst = new File(userRoot, nm);
-            if (!dst.exists()) {
-                cp.append("cp -r ").append(q(line)).append(' ').append(q(userRoot.getAbsolutePath())).append("/ 2>/dev/null;");
-            }
-        }
-        if (cp.length() > 0) {
-            su(cp.toString() + " chmod -R 777 " + q(userRoot.getAbsolutePath()));
-        }
+        String rootQ = q(userRoot.getAbsolutePath());
+        String sync = "mkdir -p " + rootQ + "; "
+                + "for d in /data/data/com.dragon.read/files/*/prefix_public_[0-9]*; do "
+                + "[ -d \"$d\" ] || continue; "
+                + "n=$(basename \"$d\"); mkdir -p " + rootQ + "/\"$n\"; "
+                + "for f in \"$d\"/*; do b=$(basename \"$f\"); "
+                + "[ -e " + rootQ + "/\"$n\"/\"$b\" ] || cp \"$f\" " + rootQ + "/\"$n\"/\"$b\"; done; "
+                + "done; chmod -R 777 " + rootQ;
+        su(sync);
 
         File[] bds = userRoot.listFiles();
         if (bds == null) return;
@@ -429,7 +429,7 @@ public class Store {
                 } catch (Throwable ignored) {
                 }
             }
-            BOOKS.add(b);
+            OUT.add(b);
         }
     }
 
@@ -659,7 +659,7 @@ public class Store {
                     b.chapters.add(ch);
                     i++;
                 }
-                if (b.count() > 0) BOOKS.add(b);
+                if (b.count() > 0) OUT.add(b);
             } catch (Throwable ignored) {
             }
         }
