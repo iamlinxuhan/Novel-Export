@@ -493,39 +493,125 @@ public class ReaderActivity extends Activity {
         void onPick(int value);
     }
 
-    LinearLayout choiceRow(String title, String[] names, int[] values, int current, final Pick p) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(10), 0, dp(10));
-        row.addView(label(title));
-        for (int i = 0; i < names.length; i++) {
-            final int v = values[i];
-            TextView t = new TextView(this);
-            t.setText(names[i]);
-            t.setGravity(Gravity.CENTER);
-            t.setTextSize(13);
-            t.setPadding(0, dp(10), 0, dp(10));
-            t.setTextColor(v == current ? 0xFFFFFFFF : 0xFFCCCCCC);
-            t.setBackgroundColor(v == current ? 0xFFFF6B35 : 0xFF2A2A2A);
-            t.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) {
-                    p.onPick(v);
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-            lp.leftMargin = i == 0 ? 0 : dp(6);
-            row.addView(t, lp);
-        }
-        return row;
+    interface Fmt {
+        String fmt(int value);
     }
 
+    interface RangePick {
+        void onValue(int value);
+    }
+
+    // ---- 设置面板：底部浮层（半透明磨砂 + 滑入滑出）----
+    FrameLayout settingsHost;
+    int panelText = 0xFFEEEEEE, panelSub = 0xFFAAAAAA, panelChip = 0xFF2A2A2A;
+
     void showSettingsPanel() {
-        final Dialog d = new Dialog(this);
+        if (settingsHost != null) return;
+        settingsHost = new FrameLayout(this);
+        View dim = new View(this);
+        dim.setBackgroundColor(0x66000000);
+        dim.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                closeSettings();
+            }
+        });
+        settingsHost.addView(dim, new FrameLayout.LayoutParams(-1, -1));
+
+        final View panel = buildSettingsPanel();
+        settingsHost.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        root.addView(settingsHost, new FrameLayout.LayoutParams(-1, -1));
+        applyBlur();
+        panel.post(new Runnable() {
+            public void run() {
+                int h = panel.getHeight();
+                if (h <= 0) h = dp(480);
+                panel.setTranslationY(h);
+                panel.animate().translationY(0).setDuration(220)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            }
+        });
+    }
+
+    void rebuildSettings() {
+        if (settingsHost == null) return;
+        View old = settingsHost.getChildAt(1);
+        settingsHost.removeView(old);
+        View panel = buildSettingsPanel();
+        settingsHost.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+    }
+
+    void closeSettings() {
+        if (settingsHost == null) return;
+        final FrameLayout host = settingsHost;
+        settingsHost = null;
+        View panel = host.getChildAt(1);
+        if (panel == null) {
+            root.removeView(host);
+            clearBlur();
+            return;
+        }
+        panel.animate().translationY(Math.max(panel.getHeight(), dp(200))).setDuration(180)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(new Runnable() {
+                    public void run() {
+                        root.removeView(host);
+                        clearBlur();
+                    }
+                }).start();
+    }
+
+    void applyBlur() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                Class<?> tileMode = Class.forName("android.graphics.Shader$TileMode");
+                Object clamp = null;
+                Object[] consts = tileMode.getEnumConstants();
+                if (consts != null) {
+                    for (Object o : consts) if ("CLAMP".equals(String.valueOf(o))) clamp = o;
+                }
+                Class<?> re = Class.forName("android.graphics.RenderEffect");
+                Object eff = re.getMethod("createBlurEffect", float.class, float.class, tileMode)
+                        .invoke(null, 18f, 18f, clamp);
+                java.lang.reflect.Method set = android.view.View.class.getMethod("setRenderEffect", re);
+                set.invoke(scrollView, eff);
+                set.invoke(pageView, eff);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    void clearBlur() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                Class<?> re = Class.forName("android.graphics.RenderEffect");
+                java.lang.reflect.Method set = android.view.View.class.getMethod("setRenderEffect", re);
+                set.invoke(scrollView, new Object[]{null});
+                set.invoke(pageView, new Object[]{null});
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (settingsHost != null) {
+            closeSettings();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    View buildSettingsPanel() {
+        boolean light = theme == 1 || theme == 2;
+        panelText = light ? 0xFF2B2B2B : 0xFFEEEEEE;
+        panelSub = light ? 0xFF7A6F58 : 0xFFAAAAAA;
+        panelChip = light ? 0xFFDDD3BC : 0xFF2A2A2A;
+        int panelBg = light ? 0xCCF5EFE0 : 0xCC1E1E1E;
+
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
-        v.setBackgroundColor(0xFF1E1E1E);
-        v.setPadding(dp(16), dp(8), dp(16), dp(12));
+        v.setBackgroundColor(panelBg);
+        v.setPadding(dp(16), dp(8), dp(16), dp(14));
 
         // 字号
         v.addView(sliderRow("字号", 24, (int) fontSize - 12, new Fmt() {
@@ -559,8 +645,7 @@ public class ReaderActivity extends Activity {
                 fontFamily = value;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("fontFamily", value).apply();
                 applySettings();
-                d.dismiss();
-                showSettingsPanel();
+                rebuildSettings();
             }
         }));
 
@@ -568,7 +653,6 @@ public class ReaderActivity extends Activity {
         v.addView(choiceRow("主题", new String[]{"深色", "纸色", "护眼", "图片"}, new int[]{0, 1, 2, 3}, theme, new Pick() {
             public void onPick(int value) {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("theme", value).apply();
-                d.dismiss();
                 recreate();
             }
         }));
@@ -581,11 +665,11 @@ public class ReaderActivity extends Activity {
         rowBg.addView(label("背景"));
         Button bgSet = new Button(this);
         bgSet.setText("选择图片");
-        bgSet.setTextColor(0xFFEEEEEE);
-        bgSet.setBackgroundColor(0xFF2A2A2A);
+        bgSet.setTextColor(panelText);
+        bgSet.setBackgroundColor(panelChip);
         bgSet.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
-                d.dismiss();
+                closeSettings();
                 android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
                 i.setType("image/*");
@@ -595,12 +679,11 @@ public class ReaderActivity extends Activity {
         rowBg.addView(bgSet, new LinearLayout.LayoutParams(0, dp(40), 1f));
         Button bgClear = new Button(this);
         bgClear.setText("默认");
-        bgClear.setTextColor(0xFFEEEEEE);
-        bgClear.setBackgroundColor(0xFF2A2A2A);
+        bgClear.setTextColor(panelText);
+        bgClear.setBackgroundColor(panelChip);
         bgClear.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("bg").putInt("theme", 0).apply();
-                d.dismiss();
                 recreate();
             }
         });
@@ -615,8 +698,7 @@ public class ReaderActivity extends Activity {
                 eye = value == 1;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("eye", eye).apply();
                 applySettings();
-                d.dismiss();
-                showSettingsPanel();
+                rebuildSettings();
             }
         }));
 
@@ -626,39 +708,47 @@ public class ReaderActivity extends Activity {
                 mode = value;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("mode", mode).apply();
                 applyMode();
-                d.dismiss();
+                closeSettings();
             }
         }));
 
         ScrollView sv = new ScrollView(this);
         sv.addView(v);
-        d.setContentView(sv);
-        d.show();
-        Window w = d.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(0));
-            WindowManager.LayoutParams lp = w.getAttributes();
-            lp.gravity = Gravity.BOTTOM;
-            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
-            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
-            w.setAttributes(lp);
-            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, dp(540));
+        return sv;
+    }
+
+    LinearLayout choiceRow(String title, String[] names, int[] values, int current, final Pick p) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        row.addView(label(title));
+        for (int i = 0; i < names.length; i++) {
+            final int v = values[i];
+            TextView t = new TextView(this);
+            t.setText(names[i]);
+            t.setGravity(Gravity.CENTER);
+            t.setTextSize(13);
+            t.setPadding(0, dp(10), 0, dp(10));
+            t.setTextColor(v == current ? 0xFFFFFFFF : panelText);
+            t.setBackgroundColor(v == current ? 0xFFFF6B35 : panelChip);
+            t.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    p.onPick(v);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            lp.leftMargin = i == 0 ? 0 : dp(6);
+            row.addView(t, lp);
         }
-    }
-
-    interface Fmt {
-        String fmt(int value);
-    }
-
-    interface RangePick {
-        void onValue(int value);
+        return row;
     }
 
     LinearLayout sliderRow(String title, int max, int progress, final Fmt fmt, final RangePick p) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(6), 0, dp(6));
+        row.setPadding(0, dp(4), 0, dp(4));
         row.addView(label(title));
         SeekBar sb = new SeekBar(this);
         sb.setMax(max);
@@ -668,7 +758,7 @@ public class ReaderActivity extends Activity {
         final TextView val = new TextView(this);
         val.setText(fmt.fmt(progress));
         val.setTextSize(13);
-        val.setTextColor(0xFFEEEEEE);
+        val.setTextColor(panelText);
         val.setGravity(Gravity.CENTER);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int v, boolean fromUser) {
@@ -691,7 +781,7 @@ public class ReaderActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(14);
-        t.setTextColor(0xFFAAAAAA);
+        t.setTextColor(panelSub);
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(54), -2));
         return t;
     }
