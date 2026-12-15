@@ -838,6 +838,7 @@ public class Store {
     static boolean download(String url, File out) {
         HttpURLConnection c = null;
         try {
+            if (url.startsWith("http://")) url = "https://" + url.substring(7);
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setConnectTimeout(8000);
             c.setReadTimeout(8000);
