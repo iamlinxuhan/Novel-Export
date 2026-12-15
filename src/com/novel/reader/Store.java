@@ -441,7 +441,7 @@ if (SYNC) {
             b.dir = bd;
             b.lazy = true;
             b.lazyCount = cnt;
-            b.name = "番茄 " + bid;
+            b.name = "";
             String[] mm = meta.get(bid);
             if (mm != null) {
                 if (mm[0].length() > 0) b.name = mm[0];
@@ -449,19 +449,26 @@ if (SYNC) {
                 b.coverUrl = mm[2];
                 b.intro = mm[3];
             }
-            if (b.author.isEmpty() && firstFile != null) {
-                try {
-                    byte[] d = readBytes(new File(firstFile));
-                    int idx = -1;
-                    for (int i = 0; i < d.length; i++) if (d[i] == '{') { idx = i; break; }
-                    if (idx >= 0) {
+            if (b.name.isEmpty()) {
+                int tried = 0;
+                for (File f : fs) {
+                    if (!f.isFile() || f.length() < 100) continue;
+                    if (++tried > 12) break;
+                    try {
+                        byte[] d = readBytes(f);
+                        int idx = indexOf(d, "{\"book_id\"".getBytes("UTF-8"));
+                        if (idx < 0) continue;
                         JSONObject j = new JSONObject(new String(d, idx, d.length - idx, "UTF-8"));
                         String bn = clean(j.optString("book_name"));
-                        if (bn.length() > 0) b.name = bn;
+                        if (bn.length() > 0) {
+                            b.name = bn;
+                            break;
+                        }
+                    } catch (Throwable ignored) {
                     }
-                } catch (Throwable ignored) {
                 }
             }
+            if (b.name.isEmpty()) continue;
             OUT.add(b);
         }
     }
@@ -1001,7 +1008,50 @@ if (SYNC) {
         if (b.coverUrl != null && b.coverUrl.startsWith("http")) {
             if (download(b.coverUrl, f)) return f;
         }
+        if ("fanqie".equals(b.source) && b.id.startsWith("fanqie_")) {
+            String bid = b.id.substring(7);
+            if (bid.matches("[0-9]+")) {
+                String u = fanqieWebCover(bid);
+                if (u != null) {
+                    b.coverUrl = u;
+                    if (download(u, f)) return f;
+                }
+            }
+        }
         return null;
+    }
+
+    /** 番茄 item_cache 缺失时，从番茄官网书籍页拿封面图 URL */
+    static String fanqieWebCover(String bid) {
+        String html = httpGet("https://fanqienovel.com/page/" + bid);
+        if (html == null) return null;
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "(https://p[0-9]+-novel-sign\\.byteimg\\.com/novel-pic/[^\"'<>\\\\ ]+)").matcher(html);
+            if (m.find()) {
+                String u = m.group(1).replace("&amp;", "&").replace("\\u002F", "/").replace("\\/", "/");
+                return u;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static String httpGet(String url) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+            if (c.getResponseCode() != 200) return null;
+            return readAll(c.getInputStream());
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     static boolean download(String url, File out) {
@@ -1012,6 +1062,7 @@ if (SYNC) {
             c.setConnectTimeout(8000);
             c.setReadTimeout(8000);
             c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
             if (c.getResponseCode() != 200) return false;
             copy(c.getInputStream(), out);
             return out.length() > 0;

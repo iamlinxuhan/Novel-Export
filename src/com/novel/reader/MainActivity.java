@@ -541,6 +541,25 @@ public class MainActivity extends Activity {
             o2.inSampleSize = sample;
             o2.inPreferredConfig = Bitmap.Config.RGB_565;
             bm = BitmapFactory.decodeFile(path, o2);
+            if (bm == null) {
+                // HEIC/HEIF 等格式 BitmapFactory 解不了，用 ImageDecoder
+                try {
+                    Class<?> idc = Class.forName("android.graphics.ImageDecoder");
+                    Object src = idc.getMethod("createSource", File.class).invoke(null, new File(path));
+                    Object res = idc.getMethod("decodeBitmap", Class.forName("android.graphics.ImageDecoder$Source")).invoke(null, src);
+                    if (res instanceof Bitmap) {
+                        bm = (Bitmap) res;
+                        int mx = Math.max(bm.getWidth(), bm.getHeight());
+                        int want = dp(320);
+                        if (mx > want) {
+                            float sc = want / (float) mx;
+                            bm = Bitmap.createScaledBitmap(bm, Math.max(1, (int) (bm.getWidth() * sc)),
+                                    Math.max(1, (int) (bm.getHeight() * sc)), true);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             if (bm != null) coverCache.put(path, bm);
         } catch (Throwable ignored) {
         }
@@ -612,7 +631,7 @@ public class MainActivity extends Activity {
 
             String cover = b.coverPath;
             Bitmap bm = null;
-            if (cover != null && cover.length() > 0) bm = decodeCover(cover);
+            if (cover != null && cover.length() > 0 && !cover.endsWith("_p.png")) bm = decodeCover(cover);
             if (bm != null) {
                 h.iv.setImageBitmap(bm);
             } else {
