@@ -183,7 +183,7 @@ public class ReaderActivity extends Activity {
         // 顶栏
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setBackgroundColor(themeBar);
+        topBar.setBackgroundColor((themeBar & 0x00FFFFFF) | 0xA6000000);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(6), dp(6), dp(6), dp(6));
 
@@ -507,6 +507,10 @@ public class ReaderActivity extends Activity {
 
     void showSettingsPanel() {
         if (settingsHost != null) return;
+        showOverlay(buildSettingsPanel());
+    }
+
+    void showOverlay(final View panel) {
         settingsHost = new FrameLayout(this);
         View dim = new View(this);
         dim.setBackgroundColor(0x66000000);
@@ -516,8 +520,6 @@ public class ReaderActivity extends Activity {
             }
         });
         settingsHost.addView(dim, new FrameLayout.LayoutParams(-1, -1));
-
-        final View panel = buildSettingsPanel();
         settingsHost.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         root.addView(settingsHost, new FrameLayout.LayoutParams(-1, -1));
         applyBlur();
@@ -806,17 +808,48 @@ public class ReaderActivity extends Activity {
     }
 
     void showToc() {
-        final String[] names = new String[book.count()];
-        for (int i = 0; i < names.length; i++) names[i] = book.chapters.get(i).title;
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("目录")
-                .setItems(names, new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
-                        showChapter(which);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        if (settingsHost != null) return;
+        if (book.chapters.isEmpty() && book.lazy) Store.ensureFanqieChapters(book);
+        boolean light = theme == 1 || theme == 2;
+        int pbg = light ? 0xA6F5EFE0 : 0xA61E1E1E;
+        int ptext = light ? 0xFF2B2B2B : 0xFFEEEEEE;
+        int curColor = 0xFFFF6B35;
+        int normal = light ? 0xFF2B2B2B : 0xFFDDDDDD;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(pbg);
+        panel.setPadding(dp(16), dp(10), dp(16), dp(12));
+        TextView ttl = new TextView(this);
+        ttl.setText("目录 · " + book.count() + " 章");
+        ttl.setTextSize(15);
+        ttl.setTextColor(ptext);
+        ttl.setPadding(0, dp(4), 0, dp(8));
+        panel.addView(ttl);
+        final android.widget.ListView lv = new android.widget.ListView(this);
+        lv.setBackgroundColor(0);
+        lv.setDividerHeight(0);
+        lv.setAdapter(new android.widget.BaseAdapter() {
+            public int getCount() { return book.chapters.size(); }
+            public Object getItem(int p) { return book.chapters.get(p); }
+            public long getItemId(int p) { return p; }
+            public View getView(int p, View convert, ViewGroup parent) {
+                boolean light2 = theme == 1 || theme == 2;
+                TextView t = new TextView(ReaderActivity.this);
+                t.setText(book.chapters.get(p).title);
+                t.setTextSize(14);
+                t.setTextColor(p == index ? 0xFFFF6B35 : (light2 ? 0xFF2B2B2B : 0xFFDDDDDD));
+                t.setPadding(dp(4), dp(12), dp(4), dp(12));
+                return t;
+            }
+        });
+        lv.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            public void onItemClick(android.widget.AdapterView<?> parent, View view, int pos, long id) {
+                showChapter(pos);
+                closeSettings();
+            }
+        });
+        panel.addView(lv, new LinearLayout.LayoutParams(-1, dp(440)));
+        showOverlay(panel);
     }
 
     void toast(String s) {
