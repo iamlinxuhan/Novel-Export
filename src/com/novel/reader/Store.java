@@ -126,6 +126,64 @@ public class Store {
         }
     }
 
+    // ------------------------------------------------------------ 远程配置
+
+    static final String CONFIG_URL = "https://raw.githubusercontent.com/iamlinxuhan/Novel-Export/main/config.json";
+    static final Map<Integer, String> FANQIE_REMOTE_KEYS = new HashMap<Integer, String>();
+
+    static void loadRemoteConfig(Context ctx, boolean sync) {
+        File dir = new File(ctx.getCacheDir(), "config");
+        dir.mkdirs();
+        File cf = new File(dir, "config.json");
+        if (cf.isFile() && cf.length() > 0) {
+            try {
+                applyConfig(readAll(new FileInputStream(cf)));
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!sync) return;
+        android.content.SharedPreferences sp = ctx.getSharedPreferences("app", Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        long last = sp.getLong("cfgTry", 0);
+        if (now - last < 6L * 3600L * 1000L) return;
+        sp.edit().putLong("cfgTry", now).apply();
+        String body = httpGet(CONFIG_URL, 3000, 3000);
+        if (body == null || body.length() == 0) return;
+        try {
+            applyConfig(body);
+            FileOutputStream fo = new FileOutputStream(cf);
+            fo.write(body.getBytes("UTF-8"));
+            fo.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void applyConfig(String body) {
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(body);
+            String qk = clean(j.optString("qimao_key", ""));
+            if (qk.length() == 16) QIMAO_KEY = qk;
+            synchronized (FANQIE_REMOTE_KEYS) {
+                FANQIE_REMOTE_KEYS.clear();
+                org.json.JSONObject fk = j.optJSONObject("fanqie_keys");
+                if (fk != null) {
+                    java.util.Iterator<String> it = fk.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        String v = clean(fk.optString(k, ""));
+                        if (k.matches("[0-9]+") && v.matches("[0-9A-Fa-f]{32}")) {
+                            try {
+                                FANQIE_REMOTE_KEYS.put(Integer.valueOf(Integer.parseInt(k)), v);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     // ------------------------------------------------------------ 扫描入口
 
     static volatile boolean SYNC = true;
@@ -143,6 +201,10 @@ public class Store {
         SYNC = sync;
         List<Book> tmp = new ArrayList<Book>();
         OUT = tmp;
+        try {
+            loadRemoteConfig(ctx, sync);
+        } catch (Throwable ignored) {
+        }
         try {
             scanShuqi(ctx);
         } catch (Throwable ignored) {
@@ -314,7 +376,7 @@ public class Store {
 
     // ------------------------------------------------------------ 七猫
 
-    static final String QIMAO_KEY = "242ccb8230d709e1";
+    static volatile String QIMAO_KEY = "242ccb8230d709e1";
 
     static void scanQimao(Context ctx) throws Exception {
         File base = new File(ctx.getCacheDir(), "qimao");
@@ -719,6 +781,7 @@ if (SYNC) {
         if (ctype == 2) {
             raw = android.util.Base64.decode(content, android.util.Base64.DEFAULT);
             String keyHex = FANQIE_KEYS.get(Integer.valueOf(version));
+            if (keyHex == null) keyHex = FANQIE_REMOTE_KEYS.get(Integer.valueOf(version));
             if (keyHex == null) {
                 throw new IOException("缺少番茄密钥 key_" + version);
             }
@@ -1091,11 +1154,15 @@ if (SYNC) {
     }
 
     static String httpGet(String url) {
+        return httpGet(url, 8000, 8000);
+    }
+
+    static String httpGet(String url, int connectMs, int readMs) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(8000);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
             c.setInstanceFollowRedirects(true);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
             if (c.getResponseCode() != 200) return null;

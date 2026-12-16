@@ -23,6 +23,10 @@
 | 七猫 `com.kmxs.reader` | ✅ 可读可导出 | 本地章节文件 Base64 解码后为 `[16字节 IV][密文]`，AES-128-CBC/PKCS5Padding，key `242ccb8230d709e1`；目录从 `km-book-db` 的 `chapters` 表读取 |
 | TXT 导入 | ✅ 可读 | 自动识别 UTF-8 / GB18030 |
 
+## 配置更新
+
+根目录 `config.json` 可更新七猫解密 key（`qimao_key`）和番茄缺失 key 兜底（`fanqie_keys`）。App 扫描时最多每 6 小时尝试从仓库 raw 地址拉取一次，失败自动用本地缓存/内置默认值。
+
 ## 构建
 
 不依赖 Gradle，Termux 手工工具链：

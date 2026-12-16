@@ -114,6 +114,12 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 - `importTxt()`：系统文件选择器（SAF）选 TXT → 复制到 `cache/txt/` → 按「第X章」等标题切章（`CHAP` 正则）→ 编码自动识别 UTF-8 / GB18030。
 - 书架里来源为 TXT，点右上角 `＋` 导入。
 
+### 4.5 远程配置（key 兜底）
+
+- 仓库根目录 `config.json`：`{"qimao_key":"...","fanqie_keys":{"<版本>":"<32位hex>"}}`，App 通过 `https://raw.githubusercontent.com/iamlinxuhan/Novel-Export/main/config.json` 拉取。
+- `Store.loadRemoteConfig(ctx, sync)`：每次扫描先读本地缓存 `cache/config/config.json`（离线可用）；`scan()` 同步扫描时若距上次尝试超过 6 小时才联网（连接/读取各 3s），失败静默回退内置默认 key。番茄本地 mmkv 密钥优先，远程 `fanqie_keys` 仅作缺失兜底；七猫远程 `qimao_key` 覆盖内置值（须 16 字符）。
+- 这只能解决官方 App 更新导致 key 失效时免发版更新，不能保密（仓库公开）。
+
 ## 5. 界面与设置
 
 - 底部三栏：`书架 / 历史 / 我的`（「我的」= 设置页：导入 TXT、默认导出格式、设置阅读背景图、恢复默认背景、重新扫描、信息面板显示版本/root 状态/各来源本数）。
