@@ -1,6 +1,6 @@
 # 小说阅读 / Novel-Export
 
-一个深色多来源本地小说阅读器。读取本机已下载的章节，直接阅读；支持书旗、番茄（本地解密），七猫暂未适配。
+一个深色多来源本地小说阅读器。读取本机已下载的章节，直接阅读；支持书旗、番茄、七猫（本地解密）。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | 书旗 `com.shuqi.controller` | ✅ 可读可导出 | `.sqc` = UTF-8 逐字节 XOR；不同账号目录密钥可能不同（0x37 / 0x39），按目录自动探测 |
 | 番茄 `com.dragon.read` | ✅ 可读 | 本地章节 `content` 为 AES-CBC 密文：key 来自 `files/mmkv/prefix_public_crypt_key_kv_<uid>`（`key_<版本>=32位hex`），IV = 密文前 16 字节，解密后 gzip，再解析 XHTML 的 `<blk>` 段落 |
-| 七猫 `com.kmxs.reader` | ⛔ 仅书架元数据 | 本地章节为 `base64(数字前缀 + 密文)`，算法待逆向 |
+| 七猫 `com.kmxs.reader` | ✅ 可读可导出 | 本地章节文件 Base64 解码后为 `[16字节 IV][密文]`，AES-128-CBC/PKCS5Padding，key `242ccb8230d709e1`；目录从 `km-book-db` 的 `chapters` 表读取 |
 | TXT 导入 | ✅ 可读 | 自动识别 UTF-8 / GB18030 |
 
 ## 构建
@@ -61,7 +61,6 @@ tools/
 
 - 仅处理本机已下载、你有权访问的内容，用于个人备份与离线阅读
 - 七猫、番茄、书旗的本地数据属于各自应用，解密实现仅用于个人离线阅读兼容
-- 七猫目前展示书架但无法解密正文
 
 ## License
 

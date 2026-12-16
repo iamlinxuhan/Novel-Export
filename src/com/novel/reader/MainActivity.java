@@ -302,7 +302,7 @@ public class MainActivity extends Activity {
                 + "root 状态：" + (Store.rootOk ? "可用" : "未授权（书旗/番茄无法读取）") + "\n"
                 + "书旗：" + shuqi + " 本\n"
                 + "番茄：" + fanqie + " 本\n"
-                + "七猫：" + qimao + " 本（仅书架信息）\n"
+                + "七猫：" + qimao + " 本\n"
                 + "TXT 导入：" + txt + " 本\n"
                 + "合计：" + total + " 本\n"
                 + "导出目录：/sdcard/Novel/");
@@ -605,7 +605,7 @@ public class MainActivity extends Activity {
                 TextView t1 = new TextView(MainActivity.this);
                 t1.setTextSize(13);
                 t1.setTextColor(TEXT);
-                t1.setMaxLines(2);
+                t1.setLines(2);
                 t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 t1.setPadding(0, dp(6), 0, 0);
                 v.addView(t1);
@@ -613,6 +613,8 @@ public class MainActivity extends Activity {
                 TextView t2 = new TextView(MainActivity.this);
                 t2.setTextSize(11);
                 t2.setTextColor(SUB);
+                t2.setSingleLine(true);
+                t2.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 v.addView(t2);
 
                 h = new Holder();

@@ -20,6 +20,7 @@ public class Book {
     public String lockMsg = "";
     public boolean lazy = false;
     public int lazyCount = 0;
+    public int serialCount = 0;
     public File dir;
     public List<Chapter> chapters = new ArrayList<Chapter>();
 

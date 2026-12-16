@@ -32,6 +32,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
 public class ReaderActivity extends Activity {
 
@@ -60,6 +62,12 @@ public class ReaderActivity extends Activity {
     TextView topTitle;
     int firstAppended = -1;
     int lastAppended = -1;
+    final List<Integer> shownChapters = new ArrayList<Integer>();
+    boolean prepending = false;
+    boolean restoringScroll = false;
+    int scrollGen = 0;
+    android.view.ViewTreeObserver.OnPreDrawListener initPreDraw;
+    android.view.ViewTreeObserver.OnPreDrawListener prependPreDraw;
     View tint;
     Bitmap bgBitmap;
 
@@ -154,14 +162,20 @@ public class ReaderActivity extends Activity {
     void openInitial() {
         int[] pos = Store.loadProgress(this, book.id);
         int idx = Math.max(0, Math.min(pos[0], book.chapters.size() - 1));
-        idx = nearestDownloaded(idx);
-        if (idx < 0) {
+        int savedPage = pos.length > 1 ? pos[1] : 0;
+        int savedScroll = pos.length > 2 ? pos[2] : 0;
+        int nd = nearestDownloaded(idx);
+        if (nd < 0) {
             toast("没有已下载章节");
             finish();
             return;
         }
-        index = idx;
-        showChapter(idx);
+        if (nd != idx) {
+            savedPage = 0;
+            savedScroll = 0;
+        }
+        index = nd;
+        showChapter(nd, savedPage, savedScroll);
     }
 
     int dp(int v) {
@@ -385,6 +399,10 @@ public class ReaderActivity extends Activity {
     }
 
     void loadPaged(final int idx) {
+        loadPaged(idx, 0);
+    }
+
+    void loadPaged(final int idx, final int initialPage) {
         new Thread(new Runnable() {
             public void run() {
                 final String text;
@@ -402,7 +420,9 @@ public class ReaderActivity extends Activity {
                         ? book.chapters.get(idx).title : "";
                 ui.post(new Runnable() {
                     public void run() {
+                        if (index != idx) return;
                         pageView.setText(prepare(title, text));
+                        if (initialPage > 0) pageView.setPage(initialPage);
                         updateTop();
                     }
                 });
@@ -425,11 +445,54 @@ public class ReaderActivity extends Activity {
     }
 
     void buildScroll(int idx) {
+        buildScroll(idx, 0);
+    }
+
+    void clearScrollListeners() {
+        android.view.ViewTreeObserver vto = scrollContent.getViewTreeObserver();
+        if (initPreDraw != null && vto.isAlive()) vto.removeOnPreDrawListener(initPreDraw);
+        if (prependPreDraw != null && vto.isAlive()) vto.removeOnPreDrawListener(prependPreDraw);
+        initPreDraw = null;
+        prependPreDraw = null;
+    }
+
+    void buildScroll(int idx, int initialScroll) {
+        scrollGen++;
+        final int gen = scrollGen;
+        clearScrollListeners();
+        restoringScroll = true;
+        prepending = false;
         scrollContent.removeAllViews();
+        shownChapters.clear();
         firstAppended = -1;
         lastAppended = -1;
-        addChapterView(idx);
+        // 预先在顶部放上一章，向下滑动即可无缝进入上一章
+        int prev = idx - 1;
+        while (prev >= 0 && !isDownloaded(prev)) prev--;
+        if (prev >= 0) {
+            shownChapters.add(prev);
+            firstAppended = prev;
+            scrollContent.addView(buildChapterView(prev));
+        }
+        final TextView first = buildChapterView(idx);
+        shownChapters.add(idx);
+        if (firstAppended < 0) firstAppended = idx;
+        lastAppended = idx;
+        scrollContent.addView(first);
         scrollView.scrollTo(0, 0);
+        final int restore = initialScroll;
+        initPreDraw = new android.view.ViewTreeObserver.OnPreDrawListener() {
+            public boolean onPreDraw() {
+                scrollContent.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (initPreDraw == this) initPreDraw = null;
+                if (gen != scrollGen) return true;
+                scrollView.scrollTo(0, Math.max(0, first.getTop() + restore));
+                restoringScroll = false;
+                syncScrollIndex();
+                return true;
+            }
+        };
+        scrollContent.getViewTreeObserver().addOnPreDrawListener(initPreDraw);
         updateTop();
     }
 
@@ -455,77 +518,107 @@ public class ReaderActivity extends Activity {
         if (idx < 0 || idx >= book.chapters.size()) return;
         if (firstAppended < 0) firstAppended = idx;
         lastAppended = idx;
+        shownChapters.add(idx);
         scrollContent.addView(buildChapterView(idx));
     }
 
     void prependChapterView(final int idx) {
         if (idx < 0 || idx >= book.chapters.size()) return;
+        final int gen = scrollGen;
         final int oldScroll = scrollView.getScrollY();
         final int oldHeight = scrollContent.getHeight();
+        shownChapters.add(0, idx);
         firstAppended = idx;
         scrollContent.addView(buildChapterView(idx), 0);
-        scrollContent.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-                scrollContent.removeOnLayoutChangeListener(this);
+        if (prependPreDraw != null) {
+            android.view.ViewTreeObserver vto = scrollContent.getViewTreeObserver();
+            if (vto.isAlive()) vto.removeOnPreDrawListener(prependPreDraw);
+            prependPreDraw = null;
+        }
+        prependPreDraw = new android.view.ViewTreeObserver.OnPreDrawListener() {
+            public boolean onPreDraw() {
+                scrollContent.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (prependPreDraw == this) prependPreDraw = null;
+                prepending = false;
+                if (gen != scrollGen) return true;
                 int delta = scrollContent.getHeight() - oldHeight;
-                if (delta > 0) {
-                    int target = oldScroll + delta - scrollView.getHeight();
-                    scrollView.scrollTo(0, Math.max(0, target));
-                }
+                if (delta != 0) scrollView.scrollTo(0, Math.max(0, oldScroll + delta));
+                syncScrollIndex();
+                return true;
             }
-        });
-        index = idx;
-        updateTop();
-        Store.saveProgress(this, book.id, idx, 0);
+        };
+        scrollContent.getViewTreeObserver().addOnPreDrawListener(prependPreDraw);
     }
 
-    void loadPrevChapter() {
+    int[] currentScrollPosition() {
+        int n = scrollContent.getChildCount();
+        if (n == 0 || shownChapters.size() != n) return null;
+        int y = scrollView.getScrollY();
+        int ci = n - 1;
+        for (int i = 0; i < n; i++) {
+            View v = scrollContent.getChildAt(i);
+            if (y < v.getBottom()) {
+                ci = i;
+                break;
+            }
+        }
+        View v = scrollContent.getChildAt(ci);
+        int offset = y - v.getTop();
+        return new int[]{shownChapters.get(ci), offset};
+    }
+
+    void syncScrollIndex() {
         if (mode != 0) return;
-        if (firstAppended <= 0) {
-            toast("已是第一章");
-            return;
+        int[] p = currentScrollPosition();
+        if (p == null) return;
+        if (p[0] != index) {
+            index = p[0];
+            updateTop();
         }
-        int p = firstAppended - 1;
-        while (p >= 0 && !isDownloaded(p)) p--;
-        if (p < 0) {
-            toast("已是第一章");
-            return;
+    }
+
+    void saveCurrentProgress() {
+        if (book == null) return;
+        if (mode == 0) {
+            int[] p = currentScrollPosition();
+            if (p != null) Store.saveProgress(this, book.id, p[0], 0, p[1]);
+            else Store.saveProgress(this, book.id, index, 0, 0);
+        } else {
+            Store.saveProgress(this, book.id, index,
+                    pageView != null ? pageView.getPage() : 0, 0);
         }
-        prependChapterView(p);
     }
 
     class VScroll extends ScrollView {
-        float downY = 0f;
-
         VScroll(Context c) {
             super(c);
         }
 
         @Override
-        public boolean dispatchTouchEvent(MotionEvent ev) {
-            int action = ev.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                downY = ev.getY();
-            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                if (getScrollY() <= 0 && (ev.getY() - downY) > dp(72)) {
-                    loadPrevChapter();
-                }
-            }
-            return super.dispatchTouchEvent(ev);
-        }
-
-        @Override
         protected void onScrollChanged(int l, int t, int oldt, int oldb) {
             super.onScrollChanged(l, t, oldt, oldb);
+            if (restoringScroll) return;
+            int h = getHeight();
+            if (t < dp(320)) onScrollNearTop();
             View child = getChildAt(0);
-            if (child != null && child.getHeight() - (t + getHeight()) < dp(320)) {
+            if (child != null && child.getHeight() - (t + h) < dp(320)) {
                 onScrollNearBottom();
             }
+            syncScrollIndex();
         }
     }
 
+    void onScrollNearTop() {
+        if (mode != 0 || prepending || restoringScroll) return;
+        int p = firstAppended - 1;
+        while (p >= 0 && !isDownloaded(p)) p--;
+        if (p < 0) return;
+        prepending = true;
+        prependChapterView(p);
+    }
+
     void onScrollNearBottom() {
-        if (mode != 0) return;
+        if (mode != 0 || restoringScroll) return;
         if (lastAppended + 1 < book.count()) {
             addChapterView(lastAppended + 1);
         }
@@ -542,6 +635,10 @@ public class ReaderActivity extends Activity {
     }
 
     void showChapter(final int idx) {
+        showChapter(idx, 0, 0);
+    }
+
+    void showChapter(final int idx, final int initialPage, final int initialScroll) {
         if (book.chapters.isEmpty()) {
             if (book.lazy) {
                 toast("正在加载目录…");
@@ -563,16 +660,17 @@ public class ReaderActivity extends Activity {
         if (idx < 0 || idx >= book.chapters.size()) return;
         Book.Chapter cc = book.chapters.get(idx);
         if (cc.file == null || !cc.file.isFile()) {
-            toast("该章未下载，请在番茄里下载后再试");
+            toast("该章未下载，请先在原 App 里下载后再试");
             return;
         }
         index = idx;
         if (mode == 0) {
-            buildScroll(idx);
+            buildScroll(idx, initialScroll);
         } else {
-            loadPaged(idx);
+            loadPaged(idx, initialPage);
         }
-        Store.saveProgress(this, book.id, idx, 0);
+        Store.saveProgress(this, book.id, idx,
+                mode == 0 ? 0 : initialPage, mode == 0 ? initialScroll : 0);
     }
 
     void updateTop() {
@@ -1045,9 +1143,6 @@ public class ReaderActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (book != null) {
-            Store.saveProgress(this, book.id, index,
-                    mode == 0 ? 0 : (pageView != null ? pageView.getPage() : 0));
-        }
+        saveCurrentProgress();
     }
 }

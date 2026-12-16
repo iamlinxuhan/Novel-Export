@@ -312,16 +312,26 @@ public class Store {
         }
     }
 
-    // ------------------------------------------------------------ 七猫（仅元数据，正文加密）
+    // ------------------------------------------------------------ 七猫
+
+    static final String QIMAO_KEY = "242ccb8230d709e1";
 
     static void scanQimao(Context ctx) throws Exception {
         File base = new File(ctx.getCacheDir(), "qimao");
         base.mkdirs();
         File db = new File(base, "km-book-db");
+        File books = new File(base, "books");
+        books.mkdirs();
         if (SYNC) {
             su("cp -f /data/data/com.kmxs.reader/databases/km-book-db " + q(db.getAbsolutePath())
                     + "; cp -f /data/data/com.kmxs.reader/databases/km-book-db-wal " + q(db.getAbsolutePath() + "-wal")
                     + " 2>/dev/null; chmod 666 " + q(db.getAbsolutePath()));
+            String bq = q(books.getAbsolutePath());
+            su("mkdir -p " + bq + "; "
+                    + "for d in /sdcard/Android/data/com.kmxs.reader/files/KmxsReader/books/*/; do "
+                    + "[ -d \"$d\" ] || continue; n=$(basename \"$d\"); "
+                    + "mkdir -p " + bq + "/\"$n\"; cp -rn \"$d\"/. " + bq + "/\"$n\"/ 2>/dev/null; "
+                    + "done; chmod -R 777 " + bq);
         }
         if (!db.isFile() || db.length() == 0) return;
         SQLiteDatabase s = null;
@@ -331,20 +341,37 @@ public class Store {
                     "select book_id,book_name,book_author,book_image_link,book_download_state,whole_downloaded_chapter_num,is_finished,cloud_total_chapter_num,latest_chapter_title,book_corner from books",
                     null);
             while (c.moveToNext()) {
+                String bid = clean(c.getString(0));
                 Book b = new Book();
-                b.id = "qimao_" + c.getString(0);
+                b.id = "qimao_" + bid;
                 b.source = "qimao";
                 b.name = clean(c.getString(1));
                 b.author = clean(c.getString(2));
                 b.coverUrl = clean(c.getString(3));
-                b.locked = true;
-                b.lockMsg = "七猫本地章节为加密存储（base64 + 密文），当前版本暂无法离线解密";
                 int total = parseInt(c.getString(5), 0);
                 if (total <= 0) total = parseInt(c.getString(7), 0);
                 b.words = parseInt(c.getString(6), 0) == 1 ? "已完结" : "连载中";
                 b.state = b.words;
                 b.words = "";
-                b.chapters.add(new Book.Chapter()); // 占位，保证有章节计数
+                File bd = new File(books, bid);
+                try {
+                    Cursor cc = s.rawQuery(
+                            "select chapter_id,chapter_name from chapters where book_id=? and chapter_id<>'COVER' order by chapter_sort",
+                            new String[]{bid});
+                    while (cc.moveToNext()) {
+                        String cid = clean(cc.getString(0));
+                        if (cid.length() == 0) continue;
+                        String title = clean(cc.getString(1));
+                        Book.Chapter ch = new Book.Chapter();
+                        ch.title = title.length() > 0 ? title : cid;
+                        File f = new File(bd, cid + ".txt");
+                        if (f.isFile() && f.length() > 0) ch.file = f;
+                        b.chapters.add(ch);
+                    }
+                    cc.close();
+                } catch (Throwable ignored) {
+                }
+                if (b.chapters.isEmpty() && total > 0) b.lazyCount = total;
                 OUT.add(b);
             }
             c.close();
@@ -397,7 +424,8 @@ if (SYNC) {
                     if (bid.length() == 0) continue;
                     meta.put(bid, new String[]{clean(j.optString("book_name")),
                             clean(j.optString("author")), clean(j.optString("thumb_url")),
-                            clean(j.optString("abstract"))});
+                            clean(j.optString("abstract")),
+                            String.valueOf(j.optInt("serial_count", 0))});
                 } catch (Throwable ignored) {
                 }
             }
@@ -447,6 +475,8 @@ if (SYNC) {
                 b.author = mm[1];
                 b.coverUrl = mm[2];
                 b.intro = mm[3];
+                if (mm.length > 4) b.serialCount = parseInt(mm[4], 0);
+                if (b.serialCount > 0) b.lazyCount = b.serialCount;
             }
             if (b.name.isEmpty()) {
                 int tried = 0;
@@ -514,7 +544,7 @@ if (SYNC) {
         if (fs != null) {
             for (File f : fs) if (f.isFile() && f.length() > 100) fileCount++;
         }
-        File cc = new File(b.dir.getParentFile(), ".ch_" + b.dir.getName() + "_" + fileCount + ".tsv");
+        File cc = new File(b.dir.getParentFile(), ".ch2_" + b.dir.getName() + "_" + fileCount + "_" + b.serialCount + ".tsv");
         if (cc.isFile() && cc.length() > 0) {
             try {
                 List<Book.Chapter> cached = new ArrayList<Book.Chapter>();
@@ -533,7 +563,7 @@ if (SYNC) {
                     }
                     cached.add(ch);
                 }
-                if (cached.size() > 0) {
+                if (cached.size() > 0 && (b.serialCount <= 0 || cached.size() == b.serialCount)) {
                     b.chapters = cached;
                     b.lazy = false;
                     return;
@@ -578,6 +608,7 @@ if (SYNC) {
                 if (o == null) continue;
                 String id = clean(o.optString("item_id"));
                 String title = clean(o.optString("title"));
+                if (title.length() == 0) title = clean(o.optString("catalog_title"));
                 Book.Chapter local = bySid.get(id);
                 Book.Chapter ch = new Book.Chapter();
                 ch.sid = id;
@@ -624,6 +655,7 @@ if (SYNC) {
         File[] fs = FANQIE_CATALOG_DIR.listFiles();
         if (fs == null) return null;
         byte[] probeBytes = probe.getBytes();
+        org.json.JSONArray fallback = null;
         for (File f : fs) {
             try {
                 if (!f.isFile() || f.length() < 200 || f.length() > 3000000) continue;
@@ -631,14 +663,14 @@ if (SYNC) {
                 if (d.length == 0 || d[0] != '[') continue;
                 if (indexOf(d, probeBytes) < 0) continue;
                 org.json.JSONArray arr = new org.json.JSONArray(new String(d, "UTF-8"));
-                if (arr.length() > 0 && arr.optJSONObject(0) != null
-                        && arr.optJSONObject(0).has("item_id")) {
-                    return arr;
-                }
+                org.json.JSONObject first = arr.optJSONObject(0);
+                if (arr.length() == 0 || first == null || !first.has("item_id")) continue;
+                if (first.has("title")) return arr;
+                if (fallback == null) fallback = arr;
             } catch (Throwable ignored) {
             }
         }
-        return null;
+        return fallback;
     }
 
     static int indexOf(byte[] data, byte[] pat) {
@@ -706,6 +738,25 @@ if (SYNC) {
         }
         if (compress == 1) raw = gunzip(raw);
         return fanqieHtml(new String(raw, "UTF-8"));
+    }
+
+    static String qimaoText(Book.Chapter ch) throws IOException {
+        byte[] data = readBytes(ch.file);
+        try {
+            byte[] raw = android.util.Base64.decode(data, android.util.Base64.DEFAULT);
+            if (raw.length < 32) throw new IOException("文件过短");
+            byte[] iv = java.util.Arrays.copyOfRange(raw, 0, 16);
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(javax.crypto.Cipher.DECRYPT_MODE,
+                    new javax.crypto.spec.SecretKeySpec(QIMAO_KEY.getBytes("UTF-8"), "AES"),
+                    new javax.crypto.spec.IvParameterSpec(iv));
+            byte[] pt = c.doFinal(raw, 16, raw.length - 16);
+            return new String(pt, "UTF-8");
+        } catch (IOException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new IOException("七猫解密失败：" + t);
+        }
     }
 
     static byte[] hexToBytes(String s) {
@@ -937,6 +988,9 @@ if (SYNC) {
         if (ch.file == null) return "";
         if ("fanqie".equals(b.source)) {
             return fanqieText(ch);
+        }
+        if ("qimao".equals(b.source)) {
+            return qimaoText(ch);
         }
         if (!ch.encrypted) {
             byte[] data = readBytes(ch.file);
@@ -1228,16 +1282,25 @@ if (SYNC) {
     // ------------------------------------------------------------ 进度
 
     public static void saveProgress(Context ctx, String bookId, int chapter, int page) {
-        SharedPreferences sp = ctx.getSharedPreferences("history", Context.MODE_PRIVATE);
-        sp.edit().putString(bookId, chapter + ":" + page + ":" + System.currentTimeMillis()).apply();
+        saveProgress(ctx, bookId, chapter, page, 0);
     }
 
+    /** 进度格式：chapter:page:scroll:time（兼容旧的三段 chapter:page:time） */
+    public static void saveProgress(Context ctx, String bookId, int chapter, int page, int scroll) {
+        SharedPreferences sp = ctx.getSharedPreferences("history", Context.MODE_PRIVATE);
+        sp.edit().putString(bookId, chapter + ":" + page + ":" + scroll + ":" + System.currentTimeMillis()).apply();
+    }
+
+    /** 返回 {chapter, page, scroll} */
     public static int[] loadProgress(Context ctx, String bookId) {
         SharedPreferences sp = ctx.getSharedPreferences("history", Context.MODE_PRIVATE);
         String v = sp.getString(bookId, "");
-        if (v == null || v.length() == 0) return new int[]{0, 0};
+        if (v == null || v.length() == 0) return new int[]{0, 0, 0};
         String[] p = v.split(":");
-        return new int[]{parseInt(p[0], 0), p.length > 1 ? parseInt(p[1], 0) : 0};
+        if (p.length >= 4) {
+            return new int[]{parseInt(p[0], 0), parseInt(p[1], 0), parseInt(p[2], 0)};
+        }
+        return new int[]{parseInt(p[0], 0), p.length > 1 ? parseInt(p[1], 0) : 0, 0};
     }
 
     public static long lastRead(Context ctx, String bookId) {
@@ -1246,6 +1309,7 @@ if (SYNC) {
         if (v == null || v.length() == 0) return 0;
         String[] p = v.split(":");
         try {
+            if (p.length >= 4) return Long.parseLong(p[3]);
             return p.length > 2 ? Long.parseLong(p[2]) : 0;
         } catch (Throwable t) {
             return 0;

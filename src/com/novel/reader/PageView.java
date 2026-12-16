@@ -94,6 +94,11 @@ public class PageView extends View {
         return page;
     }
 
+    public void setPage(int p) {
+        page = Math.max(0, Math.min(p, pages - 1));
+        invalidate();
+    }
+
     public int getPages() {
         return pages;
     }

@@ -24,7 +24,7 @@ src/com/novel/reader/
   Store.java                 扫描、解密、目录合并、封面、导出、进度（最核心，约 1300 行）
   MainActivity.java          书架 / 历史 / 我的（设置）
   ReaderActivity.java        阅读器、设置面板、目录、主题、导出
-  PageView.java              分页/滚动、翻页模式（上下滚动、左右、仿真）
+  PageView.java              分页/滚动、翻页模式（左右、覆盖）
 build/                       构建产物（小说阅读.apk）
 README.md                    面向用户的说明
 AGENT.md                     本文件
@@ -101,20 +101,13 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
   - 线程/锁：`ensureFanqieChapters(Book)` 用 **Book 对象锁**（不要用 Store 类锁！）；`showChapter` / `showToc` 在章节为空时**不能**在 UI 线程解析，否则 ANR。已改成后台解析 + `ui.post` 回调。
   - 扫描时**不能清空书架**：`Store.doScan()` 先写临时 list，扫完再整体替换 `BOOKS`。
 
-### 4.3 七猫 `com.kmxs.reader` ⛔ 仅元数据
+### 4.3 七猫 `com.kmxs.reader` ✅ 可读可导出
 
-当前只能读书架信息，**正文解密未完成**。已知：
-
-- 数据库：`/data/data/com.kmxs.reader/databases/km-book-db`（SQLite；WAL 文件 `km-book-db-wal` 要一起拷）。`scanQimao()` 只解析元数据，`locked` 的书显示锁定。
-- 章节文件：`/sdcard/Android/data/com.kmxs.reader/files/KmxsReader/books/<bookId>/<chapterId>.txt`（外部 App 目录，root 可读；同目录还有 `parse/`、`cache/`）。
-- 文件格式：整文件是 base64 文本。base64 解码后：**前 16 字节是 ASCII 数字**（如 `4816377910758276`），后面是密文。例：`.../books/10084971/17703042610022.txt`。
-- 已排除：AES/DES ECB/CBC（key = 前缀、MD5(前缀)、MD5(数字)、前缀 hex 等，IV = 0/前缀/密文前 16）、gzip 直接解压；都未命中。`javax.crypto` 相关类只在广告/推送 SDK 里，正文解密可能在 native 或自定义算法。
-- 逆向环境：MT Manager MCP（`http://192.168.1.3:8787/mcp`）可用；七猫 APK 8.13.5 在 `/storage/emulated/0/MT2/mcp/qimaoxs.apk`（workspace id 当时是 `3bjfyw0k`）；旧版 8.13.5 与 7.x 的 `libInnoSecure.so` 只做设备指纹。~~~~
-- **下一步建议**：
-  1. 用 Frida hook Java 层写文件/读文件、`Base64.decode`、`String` 构造、`Map` 里章节内容字段，找加密入口；或 hook 原生 `open/read` 后跟栈。
-  2. 找到算法后用 Java 重写进 `Store`（建议新增 `scanQimao` 的章节解析 + `qimaoText()`，`chapterText()` 分发）。
-  3. 先跑通一本书（如 `10084971`）再批量；文件都在外部目录，若用 root 可 `su` 复制到 `cache/qimao/books/`。
-- 相关类（dex）：`com.qimao.qmreader.*`、`mu4` / `nu4`（文件路径工具）、`iy4`、`po0`、`px0`、`XSChapterCheckManager` 等；完整章节列表 beans 在内存里（有章节名+内容字段）。
+- 数据库：`/data/data/com.kmxs.reader/databases/km-book-db`（SQLite；WAL 文件 `km-book-db-wal` 要一起拷）。`scanQimao()` 读 `books` 表拿书名/作者/封面/完结状态，读 `chapters` 表（`chapter_id`、`chapter_name`，跳过 `COVER`、按 `chapter_sort` 排序）拿到完整目录，本地没有文件的章节 `file == null`（目录灰色显示「未下载」）。
+- 章节文件：`/sdcard/Android/data/com.kmxs.reader/files/KmxsReader/books/<bookId>/<chapterId>.txt`（外部 App 目录）；每次扫描 `su` 用 `cp -rn` 增量同步到 `cache/qimao/books/<bookId>/`。外部文件按完整目录全部下载时数量与 DB 章节数一致（也是「章节数」正确性的依据）。
+- 解密算法：整文件是 Base64 文本 → Base64 解码得到 `[16 字节 IV（ASCII 数字字符串，如 9584525257892839）][AES 密文]` → **AES-128-CBC/PKCS5Padding**，key = `"242ccb8230d709e1"`（16 字节 ASCII），IV = 前 16 字节，解密结果就是 UTF-8 正文（末尾 PKCS5 padding 自动去除）。
+  - 算法来源（8.12/8.13.5 一致）：`com.qimao.qmreader.chaptermanager.*` → `r74.e / ckd.e` 调用 `AESUtil` 路径上的 `Security.decryptV2/decrypt`（native `libcommon-encryption.so`）→ native `AKeyGenerator` 解密 assets 里的 `read_btn_buy_sale.png` 尾部并由 `AKeyGenerator::init` 拼接出字符串键 `242ccb8230d709e1` → 调 Java `com.km.encryption.aes.AESManager.decrypt(byte[], String)`，即上面的 AES/CBC/PKCS5Padding。新版本若改算法优先看 `com/km/encryption/*` 与 `libcommon-encryption.so`。
+- 相关类（dex）：`com.qimao.qmreader.*`、`mu4`（文件路径）、`r74`/`ckd`/`oi7`（解析文件生成）、`libcommon-encryption.so`。逆向环境：MT Manager MCP（`http://192.168.1.3:8787/mcp`），APK 在 `/storage/emulated/0/MT2/mcp/`。
 
 ### 4.4 TXT 导入 ✅
 
@@ -127,12 +120,12 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 - 书架：3 列封面网格（`GridView`，`BookAdapter`，`LruCache` 封面缓存，`inSampleSize` 降采样）；来源筛选 chip 只在书架页显示（全部/书旗/番茄/七猫/TXT）。
 - 长按书架书 → 导出 TXT/EPUB 弹窗；默认导出格式在设置里预选（`app` prefs `exportFmt`：0 询问 / 1 TXT / 2 EPUB）。
 - 阅读器 `ReaderActivity`：
-  - 翻页模式：上下一体滚动（`mode 0`，滑到底自动衔接下一章，顶部下拉加载上一章）、左右（`mode 1`）、覆盖（`mode 2`，新页覆盖旧页，页面背景随文字一起移动；左右/上下背景不动），`PageView` 实现。已移除仿真翻页。顶栏 A-/A+、导出；底栏 上一章/目录/下一章/设置。
+  - 翻页模式：上下一体滚动（`mode 0`，滑到底自动衔接下一章，滚到顶部附近自动向前插入上一章并保持画面位置不跳，连续无缝）、左右（`mode 1`）、覆盖（`mode 2`，新页覆盖旧页，页面背景随文字一起移动；左右/上下背景不动），`PageView` 实现。已移除仿真翻页。顶栏 A-/A+、导出；底栏 上一章/目录/下一章/设置。
   - 章节标题在正文中加粗显示（滚动模式的 TextView 与分页模式的 StaticLayout 均用 `StyleSpan(BOLD)`）。
   - 点击正文不会隐藏顶栏/底栏（已移除旧的点击切换栏显示逻辑）；仅打开目录/设置浮层时临时隐藏，关闭后恢复。
   - 设置面板：20% 透明磨砂（`RenderEffect` 反射模糊，API 31+）；顶部/底部透明度滑块（0–100，`topTrans` / `bottomTrans`）、字号 12–36、行距 1.00–2.60、字体（默认/衬线/等宽）、主题（深色/纸色/护眼/图片）、背景图、护眼开关、翻页方式。
   - 目录/设置浮层打开时隐藏顶栏底栏（关闭恢复，`barsVisible`），面板 35% 透明。目录未下载章灰色 + `（未下载）`。
-  - 阅读进度存 `history` SharedPreferences（`<bookId>` → `chapter:page:time`），`Store.saveProgress/loadProgress/lastRead`。
+  - 阅读进度存 `history` SharedPreferences（`<bookId>` → `chapter:page:scroll:time`，兼容旧 `chapter:page:time`），`Store.saveProgress/loadProgress/lastRead`。分页模式恢复上次页码，滚动模式恢复章节内精确滚动偏移（`ReaderActivity.currentScrollPosition()`），重新打开定位到上次那一屏。
   - 页眉/背景图：`read` SharedPreferences：`bg`、`theme`、`font`、`lineMult`、`fontFamily`、`mode`、`eye`、`topTrans`、`bottomTrans`。
 - 导出：
   - TXT：`/sdcard/Novel/<书名> - <作者>.txt`，含书籍信息头、32 个 `—` 分隔线、章节标题、`——全文完——`（对齐用户提供的参考格式）。
@@ -143,15 +136,16 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 
 优先级从高到低：
 
-1. **七猫正文解密**（见 §4.3）。
-2. 番茄「番外」：目前只认 `item_cache` 里的目录数组；若缓存的目录没有番外（例：某书目录最后是 第962章 大结局），就显示不出来。让用户在番茄里打开该书目录页刷新缓存后再扫描即可；长期可考虑在线拉目录（注意合规/签名）。
-3. 番茄未下载章节只能灰色显示，无法在线获取（没做网络取正文）。
-4. 扫描性能：`scanFanqie` 每次解析全部 `item_cache`（~200 个 JSON，约 7MB）拿元数据，可做持久化 meta 缓存加速；`scanShuqi` 每次解析书旗 DB 的 catalog。
-5. 书旗多账号：密钥探测基于常见字频率，极端情况可能误判；同书多账号已按章节数优先。
-6. 封面：`item_cache` 里的 `thumb_url` 是带 `x-expires` 的签名地址，过期后需重新从番茄 App 缓存拿；我们下载后缓存到 `cache/covers/` 所以本地永久有效。新书网页 `fanqienovel.com/page/<id>` 会 404，只能靠 item_cache。
-7. 版本号漂移：发版前确认 manifest 的 `versionCode/versionName` 与 tag 一致（历史 v2.0.14/15 有偏差）。
-8. 测试时若用 `am start` 直接起 `ReaderActivity`，它是 `exported=false`；临时改 true 测完记得改回。
-9. 其他：`RenderEffect` 需 API 31+；旧设备仅无模糊；Android 5–6 没做兼容测试。
+1. 番茄「番外」：目前只认 `item_cache` 里的目录数组；若缓存的目录没有番外（例：某书目录最后是 第962章 大结局），就显示不出来。让用户在番茄里打开该书目录页刷新缓存后再扫描即可；长期可考虑在线拉目录（注意合规/签名）。
+2. 番茄未下载章节只能灰色显示，无法在线获取（没做网络取正文）。
+3. 扫描性能：`scanFanqie` 每次解析全部 `item_cache`（~200 个 JSON，约 7MB）拿元数据，可做持久化 meta 缓存加速；`scanShuqi` 每次解析书旗 DB 的 catalog；七猫每次 `cp -rn` 同步外部章节目录。
+4. 书旗多账号：密钥探测基于常见字频率，极端情况可能误判；同书多账号已按章节数优先。
+5. 封面：`item_cache` 里的 `thumb_url` 是带 `x-expires` 的签名地址，过期后需重新从番茄 App 缓存拿；我们下载后缓存到 `cache/covers/` 所以本地永久有效。新书网页 `fanqienovel.com/page/<id>` 会 404，只能靠 item_cache。
+6. 版本号漂移：发版前确认 manifest 的 `versionCode/versionName` 与 tag 一致（历史 v2.0.14/15 有偏差）。
+7. 测试时若用 `am start` 直接起 `ReaderActivity`，它是 `exported=false`；临时改 true 测完记得改回。
+8. 其他：`RenderEffect` 需 API 31+；旧设备仅无模糊；Android 5–6 没做兼容测试。
+9. 书架网格 `BookAdapter` 章节数：番茄取 item_cache 的 `serial_count`（缺失才回退本地文件数），TOC 以完整目录数为准，避免把 `prefix_catalog_*` 等非章节文件算进去；网格条目标题固定占 2 行（`t1.setLines(2)`），防止不同条目高度不一导致 GridView 行高按较短条目计算、下一行封面盖住「书旗 · N 章」。
+10. 番茄章节目录缓存已是 `.ch2_<dir>_<fileCount>_<serialCount>.tsv`，并用 `serialCount` 校验大小；`findCatalog` 优先取含 `title` 的完整目录数组（区分 `catalog_title` 概要数组）。
 
 ## 7. 调试方法
 
@@ -201,4 +195,4 @@ adb shell dumpsys package com.novel.reader | grep -E 'versionName|lastUpdateTime
 - **不要** 把 GitHub token / `~/.git-credentials` 写进仓库或打印出来。
 - 不要改包名 `com.novel.reader`、App 名「小说阅读」、仓库名 `Novel-Export`（用户明确要求过「别沾边书旗」）。
 - 保留 MIT 许可与 `debug.keystore`；`README.md` 面向用户，`AGENT.md` 面向开发者/Agent。
-- 功能取舍：用户注重「书旗/番茄能正常看、目录和封面完整、扫描快、导出 TXT/EPUB」；七猫是长期目标。
+- 功能取舍：用户注重「书旗/番茄/七猫能正常看、目录和封面完整、扫描快、导出 TXT/EPUB」。
