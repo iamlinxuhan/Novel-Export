@@ -191,10 +191,10 @@ public class Store {
         String dstQ = q(dst.getAbsolutePath());
         String cmd = "mkdir -p " + q(base.getAbsolutePath()) + "; mkdir -p " + dstQ + "; "
                 + "for u in /data/data/com.shuqi.controller/files/chapter/*/; do "
-                + "un=$(basename \"$u\"); mkdir -p " + dstQ + "/\"$un\"; "
-                + "for b in \"$u\"*/; do bn=$(basename \"$b\"); mkdir -p " + dstQ + "/\"$un\"/\"$bn\"; "
-                + "for f in \"$b\"*.sqc; do [ -e \"$f\" ] || continue; fn=$(basename \"$f\"); "
-                + "[ -e " + dstQ + "/\"$un\"/\"$bn\"/\"$fn\" ] || cp \"$f\" " + dstQ + "/\"$un\"/\"$bn\"/\"$fn\"; done; done; done; "
+                + "un=$(basename \"$u\"); "
+                + "for b in \"$u\"*/; do bn=$(basename \"$b\"); "
+                + "mkdir -p " + dstQ + "/\"$un\"/\"$bn\"; "
+                + "cp -rn \"$b\"/. " + dstQ + "/\"$un\"/\"$bn\"/ 2>/dev/null; done; done; "
                 + "chmod -R 777 " + dstQ + "; "
                 + "cp -f /data/data/com.shuqi.controller/databases/ishuqi_unen.db " + q(dbf.getAbsolutePath()) + " 2>/dev/null; chmod 666 " + q(dbf.getAbsolutePath());
         if (SYNC) su(cmd);
@@ -379,11 +379,12 @@ if (SYNC) {
         File cache = new File(base, "item_cache");
         cache.mkdirs();
         FANQIE_CATALOG_DIR = cache;
-        File[] old = cache.listFiles();
-        if (old == null || old.length == 0) {
-            su("mkdir -p " + q(cache.getAbsolutePath())
-                    + "; cp -r /data/data/com.dragon.read/files/0/prefix_public_item_cache/. " + q(cache.getAbsolutePath()) + "/ 2>/dev/null"
-                    + "; chmod -R 777 " + q(cache.getAbsolutePath()));
+        if (SYNC) {
+            String icQ = q(cache.getAbsolutePath());
+            su("mkdir -p " + icQ + "; "
+                    + "for d in /data/data/com.dragon.read/files/*/prefix_public_item_cache; do "
+                    + "[ -d \"$d\" ] || continue; cp -rn \"$d\"/. " + icQ + "/ 2>/dev/null; done; "
+                    + "chmod -R 777 " + icQ);
         }
         Map<String, String[]> meta = new HashMap<String, String[]>();
         File[] mfs = cache.listFiles();
@@ -408,10 +409,8 @@ if (SYNC) {
         String rootQ = q(userRoot.getAbsolutePath());
         String sync = "mkdir -p " + rootQ + "; "
                 + "for d in /data/data/com.dragon.read/files/*/prefix_public_[0-9]*; do "
-                + "[ -d \"$d\" ] || continue; "
-                + "n=$(basename \"$d\"); mkdir -p " + rootQ + "/\"$n\"; "
-                + "for f in \"$d\"/*; do b=$(basename \"$f\"); "
-                + "[ -e " + rootQ + "/\"$n\"/\"$b\" ] || cp \"$f\" " + rootQ + "/\"$n\"/\"$b\"; done; "
+                + "[ -d \"$d\" ] || continue; n=$(basename \"$d\"); mkdir -p " + rootQ + "/\"$n\"; "
+                + "cp -rn \"$d\"/. " + rootQ + "/\"$n\"/ 2>/dev/null; "
                 + "done; chmod -R 777 " + rootQ;
         if (SYNC) su(sync);
 
