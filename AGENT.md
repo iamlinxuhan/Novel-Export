@@ -1,4 +1,4 @@
-# AGENT.md — 小说阅读 / Novel 开发交接
+# AGENT.md — 小说阅读 / Novel-Export 开发交接
 
 给接手继续开发的人 / AI Agent 的说明。先读这一页，再动代码。
 
@@ -6,7 +6,7 @@
 
 - **App**：`小说阅读`，包名 `com.novel.reader`，纯 Java 8，**无 Gradle**，单模块 Android 应用。
 - **定位**：本地离线小说阅读器。读取本机「书旗 / 番茄 / 七猫」App 已下载的章节并解密显示，支持 TXT 导入、阅读进度、导出 TXT / EPUB、自定义背景、翻页动画。
-- **仓库**：https://github.com/iamlinxuhan/Novel （MIT）
+- **仓库**：https://github.com/iamlinxuhan/Novel-Export （MIT）
 - **许可证**：MIT（保留 `LICENSE`）
 - **当前版本**：`AndroidManifest.xml` 为准（写此文档时 2.0.16 / versionCode 18）。
   - 历史发布 `v2.0.14` / `v2.0.15` 的 APK 内 `versionName` 实际是 2.0.13（当时 manifest 未同步），以 manifest/代码为准，后续发版重新对齐即可。
@@ -16,7 +16,7 @@
 ```
 AndroidManifest.xml          包名/版本/权限/两个 Activity
 build.sh                     无 Gradle 构建脚本（aapt + javac + d8 + zipalign + apksigner）
-debug.keystore               签名密钥（密码 android，alias debug）—— 保留同一个，更新安装才不会签名冲突
+debug.keystore               本地签名密钥（密码 android，alias debug；已 .gitignore，不在仓库内）—— 保留同一个，更新安装才不会签名冲突
 res/mipmap-xxxhdpi/          由 tools/make_icon.py 生成的图标
 tools/make_icon.py           纯 Python 生成图标
 src/com/novel/reader/
@@ -30,7 +30,7 @@ README.md                    面向用户的说明
 AGENT.md                     本文件
 ```
 
-手机开发时的目录约定：`分析 书旗/Novel/` 是构建工作区，`分析 书旗/shuqi-export/` 是 git 仓库（内容与 Novel 同步后提交）。**在电脑上开发直接 clone 仓库即可**，把 `Novel/` 当作仓库根。
+手机开发时的目录约定：`分析 书旗/Novel/` 是构建工作区，`分析 书旗/shuqi-export/` 是 git 仓库（内容与 Novel-Export 同步后提交）。**在电脑上开发直接 clone 仓库即可**，把 `Novel-Export/` 当作仓库根。
 
 ## 3. 构建
 
@@ -54,6 +54,7 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 ```
 
 注意：
+
 - Termux 上工具不在标准 SDK 目录，`aapt` 来自 Termux 包，`d8` 是 `d8` 命令，`apksigner` 同样；PC 上 build-tools 里的 `d8` 可能叫 `d8`、`aapt` 叫 `aapt`（或 `aapt2`，需 aapt1 的 `aapt package` 语法）。
 - `build.sh` 里 `JAR` 默认 `/data/local/tmp/apkbuild/sdk/android-9/android.jar`（手机上的 API 28 jar），用 `ANDROID_JAR` 覆盖。
 - 打包步骤：`aapt package` 生成未签名 APK → `javac` → `d8 --min-api 21` → python zipfile 把 `classes.dex` 塞进 APK → `zipalign` → `apksigner`。
@@ -108,7 +109,7 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 - 章节文件：`/sdcard/Android/data/com.kmxs.reader/files/KmxsReader/books/<bookId>/<chapterId>.txt`（外部 App 目录，root 可读；同目录还有 `parse/`、`cache/`）。
 - 文件格式：整文件是 base64 文本。base64 解码后：**前 16 字节是 ASCII 数字**（如 `4816377910758276`），后面是密文。例：`.../books/10084971/17703042610022.txt`。
 - 已排除：AES/DES ECB/CBC（key = 前缀、MD5(前缀)、MD5(数字)、前缀 hex 等，IV = 0/前缀/密文前 16）、gzip 直接解压；都未命中。`javax.crypto` 相关类只在广告/推送 SDK 里，正文解密可能在 native 或自定义算法。
-- 逆向环境：MT Manager MCP（`http://127.0.0.1:8787/mcp`）可用；七猫 APK 8.13.5 在 `/storage/emulated/0/MT2/mcp/qimaoxs.apk`（workspace id 当时是 `3bjfyw0k`）；旧版 8.13.5 与 7.x 的 `libInnoSecure.so` 只做设备指纹。
+- 逆向环境：MT Manager MCP（`http://192.168.1.3:8787/mcp`）可用；七猫 APK 8.13.5 在 `/storage/emulated/0/MT2/mcp/qimaoxs.apk`（workspace id 当时是 `3bjfyw0k`）；旧版 8.13.5 与 7.x 的 `libInnoSecure.so` 只做设备指纹。~~~~
 - **下一步建议**：
   1. 用 Frida hook Java 层写文件/读文件、`Base64.decode`、`String` 构造、`Map` 里章节内容字段，找加密入口；或 hook 原生 `open/read` 后跟栈。
   2. 找到算法后用 Java 重写进 `Store`（建议新增 `scanQimao` 的章节解析 + `qimaoText()`，`chapterText()` 分发）。
@@ -126,7 +127,9 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 - 书架：3 列封面网格（`GridView`，`BookAdapter`，`LruCache` 封面缓存，`inSampleSize` 降采样）；来源筛选 chip 只在书架页显示（全部/书旗/番茄/七猫/TXT）。
 - 长按书架书 → 导出 TXT/EPUB 弹窗；默认导出格式在设置里预选（`app` prefs `exportFmt`：0 询问 / 1 TXT / 2 EPUB）。
 - 阅读器 `ReaderActivity`：
-  - 翻页模式：上下一体滚动（`mode 0`，自动衔接下一章）、左右（`mode 1`）、仿真（`mode 2`），`PageView` 实现。顶栏 A-/A+、导出；底栏 上一章/目录/下一章/设置。
+  - 翻页模式：上下一体滚动（`mode 0`，滑到底自动衔接下一章，顶部下拉加载上一章）、左右（`mode 1`）、覆盖（`mode 2`，新页覆盖旧页，页面背景随文字一起移动；左右/上下背景不动），`PageView` 实现。已移除仿真翻页。顶栏 A-/A+、导出；底栏 上一章/目录/下一章/设置。
+  - 章节标题在正文中加粗显示（滚动模式的 TextView 与分页模式的 StaticLayout 均用 `StyleSpan(BOLD)`）。
+  - 点击正文不会隐藏顶栏/底栏（已移除旧的点击切换栏显示逻辑）；仅打开目录/设置浮层时临时隐藏，关闭后恢复。
   - 设置面板：20% 透明磨砂（`RenderEffect` 反射模糊，API 31+）；顶部/底部透明度滑块（0–100，`topTrans` / `bottomTrans`）、字号 12–36、行距 1.00–2.60、字体（默认/衬线/等宽）、主题（深色/纸色/护眼/图片）、背景图、护眼开关、翻页方式。
   - 目录/设置浮层打开时隐藏顶栏底栏（关闭恢复，`barsVisible`），面板 35% 透明。目录未下载章灰色 + `（未下载）`。
   - 阅读进度存 `history` SharedPreferences（`<bookId>` → `chapter:page:time`），`Store.saveProgress/loadProgress/lastRead`。
@@ -165,6 +168,7 @@ adb shell dumpsys package com.novel.reader | grep -E 'versionName|lastUpdateTime
 ```
 
 手机上（Termux，root）常用：
+
 - 截图：`screencap -p /data/local/tmp/x.png`，再用图片查看。
 - 直接起阅读页（临时把 manifest 的 `ReaderActivity` 设 `exported="true"`）：
   `am start -n com.novel.reader/.ReaderActivity --es book fanqie_<书号>`
@@ -184,6 +188,7 @@ adb shell dumpsys package com.novel.reader | grep -E 'versionName|lastUpdateTime
    git tag -f -a v2.0.16 -m v2.0.16 && git push -f origin v2.0.16
    gh release create v2.0.16 build/小说阅读.apk --title "小说阅读 v2.0.16" --notes "..."
    ```
+
    （GitHub 网络在手机上不稳定，push/上传失败就重试；也可以用 API 上传到已有 release。）
 6. 不改 `debug.keystore`；用户用同一签名覆盖安装。
 
@@ -194,6 +199,6 @@ adb shell dumpsys package com.novel.reader | grep -E 'versionName|lastUpdateTime
 - 涉及 `su` 的命令要考虑超时（20s）与路径引号（`Store.q()`）。
 - 改完代码要 `./build.sh` 编译，装到真机验证（`pm install -r -d`，同一签名），并提交/推送。推送前 `git status` 确认没有凭据/临时文件。
 - **不要** 把 GitHub token / `~/.git-credentials` 写进仓库或打印出来。
-- 不要改包名 `com.novel.reader`、App 名「小说阅读」、仓库名 `Novel`（用户明确要求过「别沾边书旗」）。
+- 不要改包名 `com.novel.reader`、App 名「小说阅读」、仓库名 `Novel-Export`（用户明确要求过「别沾边书旗」）。
 - 保留 MIT 许可与 `debug.keystore`；`README.md` 面向用户，`AGENT.md` 面向开发者/Agent。
 - 功能取舍：用户注重「书旗/番茄能正常看、目录和封面完整、扫描快、导出 TXT/EPUB」；七猫是长期目标。

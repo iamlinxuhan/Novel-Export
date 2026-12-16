@@ -10,10 +10,14 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.StyleSpan;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -35,7 +39,7 @@ public class ReaderActivity extends Activity {
 
     Book book;
     int index = 0;
-    int mode = 0;      // 0 scroll, 1 horizontal, 2 simulation
+    int mode = 0;      // 0 scroll(上下), 1 horizontal(左右), 2 cover(覆盖)
     float fontSize = 18f;
     int fontFamily = 0;
     float lineMult = 1.45f;
@@ -54,9 +58,10 @@ public class ReaderActivity extends Activity {
     PageView pageView;
     LinearLayout topBar, bottomBar;
     TextView topTitle;
-    boolean barsVisible = true;
+    int firstAppended = -1;
     int lastAppended = -1;
     View tint;
+    Bitmap bgBitmap;
 
     final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -202,10 +207,6 @@ public class ReaderActivity extends Activity {
                 if (index > 0) showChapter(index - 1);
                 else toast("已是第一章");
             }
-
-            public void onTapCenter() {
-                toggleBars();
-            }
         });
         root.addView(pageView, new FrameLayout.LayoutParams(-1, -1));
         pageView.setBars(dp(54), dp(54));
@@ -311,9 +312,13 @@ public class ReaderActivity extends Activity {
             File f = new File(bg);
             if (f.isFile()) {
                 Bitmap bm = BitmapFactory.decodeFile(f.getAbsolutePath());
-                if (bm != null) bgView.setImageBitmap(bm);
+                if (bm != null) {
+                    bgBitmap = bm;
+                    bgView.setImageBitmap(bm);
+                }
             }
         }
+        pageView.setPageBackground(themeBg, bgBitmap, theme == 3 ? 0x99000000 : 0);
         // 确保工具栏在最上层
         root.bringChildToFront(topBar);
         root.bringChildToFront(bottomBar);
@@ -334,9 +339,9 @@ public class ReaderActivity extends Activity {
     }
 
     String modeLabel() {
-        if (mode == 0) return "滚动";
+        if (mode == 0) return "上下";
         if (mode == 1) return "左右";
-        return "仿真";
+        return "覆盖";
     }
 
     void applyBarAlpha() {
@@ -371,7 +376,7 @@ public class ReaderActivity extends Activity {
         } else {
             scrollView.setVisibility(View.GONE);
             pageView.setVisibility(View.VISIBLE);
-            pageView.setMode(mode == 2 ? PageView.MODE_SIMULATION : PageView.MODE_HORIZONTAL);
+            pageView.setMode(mode == 2 ? PageView.MODE_COVER : PageView.MODE_HORIZONTAL);
             pageView.setTypeface(typeface());
             pageView.setLineMult(lineMult);
             pageView.setFontSize(fontSize);
@@ -393,9 +398,11 @@ public class ReaderActivity extends Activity {
                     });
                     return;
                 }
+                final String title = (idx >= 0 && idx < book.chapters.size())
+                        ? book.chapters.get(idx).title : "";
                 ui.post(new Runnable() {
                     public void run() {
-                        pageView.setText(prepare(text));
+                        pageView.setText(prepare(title, text));
                         updateTop();
                     }
                 });
@@ -403,52 +410,108 @@ public class ReaderActivity extends Activity {
         }).start();
     }
 
-    String prepare(String text) {
-        StringBuilder sb = new StringBuilder();
+    SpannableStringBuilder prepare(String title, String text) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        if (title != null && title.length() > 0) {
+            sb.append(title).append("\n\n");
+            sb.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), 0, title.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
         for (String line : text.split("\n")) {
             String t = line.replace('\u3000', ' ').trim();
             if (t.length() > 0) sb.append("\u3000\u3000").append(t).append("\n");
         }
-        return sb.toString();
+        return sb;
     }
 
     void buildScroll(int idx) {
         scrollContent.removeAllViews();
+        firstAppended = -1;
         lastAppended = -1;
         addChapterView(idx);
         scrollView.scrollTo(0, 0);
         updateTop();
     }
 
-    void addChapterView(final int idx) {
-        if (idx < 0 || idx >= book.chapters.size()) return;
-        lastAppended = idx;
+    TextView buildChapterView(final int idx) {
         final TextView t = new TextView(this);
         t.setTextSize(fontSize);
         t.setTypeface(typeface());
         t.setTextColor(themeText);
         t.setLineSpacing(dp(6), lineMult);
         t.setPadding(dp(22), dp(18), dp(22), dp(18));
-        t.setTextColor(themeText);
         try {
             Book.Chapter ch2 = book.chapters.get(idx);
             String text = ch2.file == null ? "" : Store.chapterText(book, idx);
             String title = ch2.title;
-            t.setText("\n" + title + "\n\n" + (ch2.file == null ? "（该章未下载）" : prepare(text)));
+            t.setText(prepare(title, ch2.file == null ? "（该章未下载）" : text));
         } catch (Throwable e) {
             t.setText("读取失败：" + e);
         }
-        scrollContent.addView(t);
-        t.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                toggleBars();
+        return t;
+    }
+
+    void addChapterView(final int idx) {
+        if (idx < 0 || idx >= book.chapters.size()) return;
+        if (firstAppended < 0) firstAppended = idx;
+        lastAppended = idx;
+        scrollContent.addView(buildChapterView(idx));
+    }
+
+    void prependChapterView(final int idx) {
+        if (idx < 0 || idx >= book.chapters.size()) return;
+        final int oldScroll = scrollView.getScrollY();
+        final int oldHeight = scrollContent.getHeight();
+        firstAppended = idx;
+        scrollContent.addView(buildChapterView(idx), 0);
+        scrollContent.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                scrollContent.removeOnLayoutChangeListener(this);
+                int delta = scrollContent.getHeight() - oldHeight;
+                if (delta > 0) {
+                    int target = oldScroll + delta - scrollView.getHeight();
+                    scrollView.scrollTo(0, Math.max(0, target));
+                }
             }
         });
+        index = idx;
+        updateTop();
+        Store.saveProgress(this, book.id, idx, 0);
+    }
+
+    void loadPrevChapter() {
+        if (mode != 0) return;
+        if (firstAppended <= 0) {
+            toast("已是第一章");
+            return;
+        }
+        int p = firstAppended - 1;
+        while (p >= 0 && !isDownloaded(p)) p--;
+        if (p < 0) {
+            toast("已是第一章");
+            return;
+        }
+        prependChapterView(p);
     }
 
     class VScroll extends ScrollView {
+        float downY = 0f;
+
         VScroll(Context c) {
             super(c);
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downY = ev.getY();
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (getScrollY() <= 0 && (ev.getY() - downY) > dp(72)) {
+                    loadPrevChapter();
+                }
+            }
+            return super.dispatchTouchEvent(ev);
         }
 
         @Override
@@ -519,12 +582,6 @@ public class ReaderActivity extends Activity {
         }
         String ch = book.chapters.get(index).title;
         topTitle.setText(book.name + "  ·  " + ch + "  (" + (index + 1) + "/" + book.chapters.size() + ")");
-    }
-
-    void toggleBars() {
-        barsVisible = !barsVisible;
-        topBar.setVisibility(barsVisible ? View.VISIBLE : View.GONE);
-        bottomBar.setVisibility(barsVisible ? View.VISIBLE : View.GONE);
     }
 
     void doExport() {
@@ -639,10 +696,8 @@ public class ReaderActivity extends Activity {
                     public void run() {
                         root.removeView(host);
                         clearBlur();
-                        if (barsVisible) {
-                            topBar.setVisibility(View.VISIBLE);
-                            bottomBar.setVisibility(View.VISIBLE);
-                        }
+                        topBar.setVisibility(View.VISIBLE);
+                        bottomBar.setVisibility(View.VISIBLE);
                     }
                 }).start();
     }
@@ -816,7 +871,7 @@ public class ReaderActivity extends Activity {
         }));
 
         // 翻页
-        v.addView(choiceRow("翻页", new String[]{"仿真", "左右", "上下"}, new int[]{2, 1, 0}, mode, new Pick() {
+        v.addView(choiceRow("翻页", new String[]{"上下", "左右", "覆盖"}, new int[]{0, 1, 2}, mode, new Pick() {
             public void onPick(int value) {
                 mode = value;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("mode", mode).apply();

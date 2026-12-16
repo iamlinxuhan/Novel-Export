@@ -4,12 +4,13 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
-import android.graphics.Shader;
+import android.graphics.Rect;
 import android.text.Layout;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.view.MotionEvent;
@@ -18,21 +19,19 @@ import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 分页文本视图：左右滑动 / 仿真翻页 */
+/** 分页文本视图：左右滑动 / 覆盖翻页 */
 public class PageView extends View {
 
     public interface Listener {
         void onNextChapter();
 
         void onPrevChapter();
-
-        void onTapCenter();
     }
 
     public static final int MODE_HORIZONTAL = 0;
-    public static final int MODE_SIMULATION = 1;
+    public static final int MODE_COVER = 1;
 
-    private String text = "";
+    private CharSequence text = "";
     private TextPaint paint;
     private StaticLayout layout;
     private int[] pageStart = new int[]{0};
@@ -45,6 +44,11 @@ public class PageView extends View {
     private int textColor = 0xFFE6E6E6;
     private int padX, padY;
     private int extraTop = 0, extraBottom = 0;
+    private int bgColor = 0xFF121212;
+    private Bitmap bgBitmap;
+    private int bgScrim = 0;
+    private final Paint bgPaint = new Paint();
+    private final Rect bgRect = new Rect();
 
     private float downX, downY, drag = 0f;
     private boolean dragging = false;
@@ -116,10 +120,26 @@ public class PageView extends View {
         invalidate();
     }
 
-    public void setText(String t) {
-        text = t == null ? "" : t.replace('\u3000', ' ');
+    public void setText(CharSequence t) {
+        if (t == null) {
+            text = "";
+        } else if (t instanceof Spanned) {
+            SpannableStringBuilder b = new SpannableStringBuilder(t);
+            for (int i = b.length() - 1; i >= 0; i--) {
+                if (b.charAt(i) == '\u3000') b.replace(i, i + 1, " ");
+            }
+            text = b;
+        } else {
+            text = t.toString().replace('\u3000', ' ');
+        }
         page = 0;
         relayout();
+    }
+
+    public void setPageBackground(int color, Bitmap bm, int scrim) {
+        bgColor = color;
+        bgBitmap = bm;
+        bgScrim = scrim;
     }
 
     @Override
@@ -177,35 +197,66 @@ public class PageView extends View {
         canvas.restore();
     }
 
+    private void drawPageBackground(Canvas canvas, int w, int h, float dx) {
+        canvas.save();
+        canvas.clipRect(dx, 0, dx + w, h);
+        canvas.translate(dx, 0);
+        bgPaint.setColor(bgColor);
+        canvas.drawRect(0, 0, w, h, bgPaint);
+        if (bgBitmap != null && !bgBitmap.isRecycled()) {
+            int bw = bgBitmap.getWidth();
+            int bh = bgBitmap.getHeight();
+            if (bw > 0 && bh > 0) {
+                float scale = Math.max((float) w / bw, (float) h / bh);
+                int dw = Math.round(bw * scale);
+                int dh = Math.round(bh * scale);
+                int left = (w - dw) / 2;
+                int top = (h - dh) / 2;
+                bgRect.set(left, top, left + dw, top + dh);
+                canvas.drawBitmap(bgBitmap, null, bgRect, null);
+            }
+        }
+        if (bgScrim != 0) {
+            bgPaint.setColor(bgScrim);
+            canvas.drawRect(0, 0, w, h, bgPaint);
+        }
+        canvas.restore();
+    }
+
+    private void drawCoverPage(Canvas canvas, int p, float dx) {
+        if (layout == null || p < 0 || p >= pages) return;
+        int w = getWidth();
+        int h = getHeight();
+        drawPageBackground(canvas, w, h, dx);
+        canvas.save();
+        canvas.translate(dx, 0);
+        drawTextPage(canvas, p, 0);
+        canvas.restore();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         if (layout == null) return;
         int w = getWidth();
-        int h = getHeight();
         if (drag == 0) {
             drawTextPage(canvas, page, 0);
             return;
         }
+        if (mode == MODE_COVER) {
+            drawTextPage(canvas, page, 0);
+            if (drag < 0) {
+                if (page + 1 < pages) drawCoverPage(canvas, page + 1, w + drag);
+            } else {
+                if (page > 0) drawCoverPage(canvas, page - 1, -w + drag);
+            }
+            return;
+        }
         if (drag < 0) {
             if (page + 1 < pages) drawTextPage(canvas, page + 1, w + drag);
-            if (mode == MODE_SIMULATION) {
-                canvas.save();
-                canvas.rotate(-drag * 0.05f, 0, h / 2f);
-                drawTextPage(canvas, page, drag);
-                canvas.restore();
-            } else {
-                drawTextPage(canvas, page, drag);
-            }
+            drawTextPage(canvas, page, drag);
         } else {
             if (page > 0) drawTextPage(canvas, page - 1, -w + drag);
-            if (mode == MODE_SIMULATION) {
-                canvas.save();
-                canvas.rotate(drag * 0.05f, w, h / 2f);
-                drawTextPage(canvas, page, drag);
-                canvas.restore();
-            } else {
-                drawTextPage(canvas, page, drag);
-            }
+            drawTextPage(canvas, page, drag);
         }
     }
 
@@ -286,7 +337,6 @@ public class PageView extends View {
                     int w = getWidth();
                     if (x < w / 3f) animateTo(1f, true);      // 左侧上一页（用微小位移触发翻转）
                     else if (x > w * 2f / 3f) animateTo(-1f, true); // 右侧下一页
-                    else if (listener != null) listener.onTapCenter();
                 }
                 dragging = false;
                 return true;
