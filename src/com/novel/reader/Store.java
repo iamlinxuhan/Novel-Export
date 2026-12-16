@@ -146,16 +146,19 @@ public class Store {
         long now = System.currentTimeMillis();
         long last = sp.getLong("cfgTry", 0);
         if (now - last < 6L * 3600L * 1000L) return;
-        sp.edit().putLong("cfgTry", now).apply();
-        String body = httpGet(CONFIG_URL, 3000, 3000);
-        if (body == null || body.length() == 0) return;
-        try {
-            applyConfig(body);
-            FileOutputStream fo = new FileOutputStream(cf);
-            fo.write(body.getBytes("UTF-8"));
-            fo.close();
-        } catch (Throwable ignored) {
+        String body = httpGet(CONFIG_URL, 8000, 8000);
+        boolean ok = false;
+        if (body != null && body.length() > 0) {
+            try {
+                applyConfig(body);
+                FileOutputStream fo = new FileOutputStream(cf);
+                fo.write(body.getBytes("UTF-8"));
+                fo.close();
+                ok = true;
+            } catch (Throwable ignored) {
+            }
         }
+        sp.edit().putLong("cfgTry", ok ? now : now - 5L * 3600L * 1000L).apply();
     }
 
     static void applyConfig(String body) {
