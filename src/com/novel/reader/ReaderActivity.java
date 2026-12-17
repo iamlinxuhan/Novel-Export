@@ -1136,6 +1136,13 @@ public class ReaderActivity extends Activity {
             }
         });
         panel.addView(lv, new LinearLayout.LayoutParams(-1, dp(440)));
+        // 打开目录时自动定位到当前阅读章节，并把它显示在列表顶部
+        final int cur = Math.max(0, Math.min(index, Math.max(0, book.chapters.size() - 1)));
+        lv.post(new Runnable() {
+            public void run() {
+                lv.setSelectionFromTop(cur, 0);
+            }
+        });
         showOverlay(panel);
     }
 
