@@ -127,7 +127,7 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 - 长按书架书 → 导出 TXT/EPUB 弹窗；默认导出格式在设置里预选（`app` prefs `exportFmt`：0 询问 / 1 TXT / 2 EPUB）。
 - 阅读器 `ReaderActivity`：
   - 翻页模式：上下一体滚动（`mode 0`，滑到底自动衔接下一章，滚到顶部附近自动向前插入上一章并保持画面位置不跳，连续无缝）、左右（`mode 1`）、覆盖（`mode 2`，新页覆盖旧页，页面背景随文字一起移动；左右/上下背景不动）、仿真（`mode 3`），`PageView` 实现。顶栏 A-/A+、导出；底栏 上一章/目录/下一章/设置。
-  - 仿真翻页：`PageView` 按番茄逆向结果实现（`FramePager.dispatchDraw` 几何 + `lo7.s` + `ep7.b` 卷曲绘制）：当前页/目标页都渲染完整快照（**含背景**，`drawPageBackground`，背景随页面一起卷曲反射）；根据按下象限选右上/右下（前进）或左上/左下（后退）书脊角；用三次/二次贝塞尔路径 `c`（Start1->quad->End1->Touch->End2->quad->Start2->Corner）裁剪，平铺当前页画在轮廓外、下一页画在 `c∩d`、翻起背面（当前页按 Fold 线反射矩阵）画在 `c∩d2`；背面降低透明度（alpha≈175 + 轻阴影）透出下一页，背面文字/背景倒影随斜向拖动自然旋转；松手按进度动画翻页（touch 移到屏幕外使翻页完成）或回弹；点击左右 1/3 也用仿真动画翻页。核心思路与番茄 `ep7.b`/`ep7.e` 一致（页面快照反射/路径裁剪）。
+  - 仿真翻页（按番茄录屏抽帧对齐）：`PageView` 渲染当前页/目标页的**文字层**快照（背景由根视图静态显示，不随翻页镜像，和番茄录屏一致）；折线始终连接上/下边（竖线或按斜向拖动倾斜），左上/左下角固定；平铺当前页在折线左侧、目标页在右侧，折线旁一条宽度约 `0.38*p*宽` 的背面带显示当前页外侧条带的镜像（反射矩阵 + 半透明 200/255 + 轻阴影）；横向滑动折线竖直，右上往左下/右下往左上拖动时折线倾斜；松手动画把折线扫完翻页或回弹，点击左右 1/3 也走同套动画。番茄抽帧依据：`/sdcard/DCIM/screen recordings/Screen_Recording_20261218_015439.mp4`（约 60fps，翻页时竖直折线自右向左扫过，带内为水平镜像文字，背景保持静态）。
   - 章节标题在正文中加粗显示（滚动模式的 TextView 与分页模式的 StaticLayout 均用 `StyleSpan(BOLD)`）。
   - 点击正文不会隐藏顶栏/底栏（已移除旧的点击切换栏显示逻辑）；仅打开目录/设置浮层时临时隐藏，关闭后恢复。
   - 阅读页沉浸全屏：`ReaderActivity.applyFullscreen()` 隐藏系统底部导航栏（API 30+ 反射 `WindowInsetsController.hide(navigationBars)` + 划出临时显示，旧系统用 `SYSTEM_UI_FLAG_IMMERSIVE_STICKY`/`LAYOUT_HIDE_NAVIGATION`），`onWindowFocusChanged/onResume` 重新应用；状态栏保持显示（与番茄阅读页一致）。
