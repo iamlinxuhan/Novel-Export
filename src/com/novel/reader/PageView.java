@@ -57,8 +57,8 @@ public class PageView extends View {
 
     // 仿真翻页状态
     private Bitmap simOld, simNew;
-    private float simUx = 1f, simUy = 0f;
-    private float simP = 0f, simMinT = 0f, simRange = 1f;
+    private float simDx = 0f, simDy = 0f;
+    private float simP = 0f;
     private boolean simDragging = false;
     private int simDir = 0;
     private ValueAnimator simAnim;
@@ -288,33 +288,15 @@ public class PageView extends View {
         if (w <= 0 || h <= 0) return null;
         Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bm);
-        drawPageBackground(c, w, h, 0);
+        // 仿番茄仿真翻页：页面快照只包含文字层，背景由根视图静态显示，不随翻页卷曲
         if (p >= 0 && p < pages) drawTextPage(c, p, 0);
         return bm;
     }
 
-    private void computeSimBounds() {
-        int w = getWidth();
-        int h = getHeight();
-        float[] xs = {0, w, w, 0};
-        float[] ys = {0, 0, h, h};
-        float mn = Float.MAX_VALUE, mx = -Float.MAX_VALUE;
-        for (int i = 0; i < 4; i++) {
-            float t = xs[i] * simUx + ys[i] * simUy;
-            if (t < mn) mn = t;
-            if (t > mx) mx = t;
-        }
-        simMinT = mn;
-        simRange = Math.max(1f, mx - mn);
-    }
-
     private void beginSimDrag(float dx, float dy, int dir) {
         simDir = dir;
-        float len = (float) Math.sqrt(dx * dx + dy * dy);
-        if (len < 0.001f) return;
-        simUx = dx / len;
-        simUy = dy / len;
-        computeSimBounds();
+        simDx = dx;
+        simDy = dy;
         recycleSimBitmaps();
         simOld = renderPageBitmap(page);
         simNew = renderPageBitmap(page + simDir);
@@ -323,12 +305,11 @@ public class PageView extends View {
     }
 
     private void updateSimDrag(float dx, float dy) {
-        float len = (float) Math.sqrt(dx * dx + dy * dy);
-        if (len < 0.001f) return;
-        simUx = dx / len;
-        simUy = dy / len;
-        computeSimBounds();
-        simP = Math.min(1f, len / (0.55f * simRange));
+        simDx = dx;
+        simDy = dy;
+        int w = getWidth();
+        if (w <= 0) return;
+        simP = Math.min(1f, Math.abs(dx) / (0.55f * w));
         invalidate();
     }
 
@@ -343,32 +324,29 @@ public class PageView extends View {
         }
     }
 
-    private Path halfPlanePath(float c, boolean greater) {
-        float vx = -simUy, vy = simUx;
+    private Path halfPlanePath(float nx, float ny, float c, boolean greater) {
+        float lx = -ny, ly = nx;
         float L = getWidth() + getHeight() + 10f;
         float M = 2f * L;
         float sign = greater ? 1f : -1f;
         Path p = new Path();
-        float x1 = c * simUx - L * vx, y1 = c * simUy - L * vy;
-        float x2 = c * simUx + L * vx, y2 = c * simUy + L * vy;
-        float x3 = (c + sign * M) * simUx + L * vx, y3 = (c + sign * M) * simUy + L * vy;
-        float x4 = (c + sign * M) * simUx - L * vx, y4 = (c + sign * M) * simUy - L * vy;
-        p.moveTo(x1, y1);
-        p.lineTo(x2, y2);
-        p.lineTo(x3, y3);
-        p.lineTo(x4, y4);
+        float bx = c * nx, by = c * ny;
+        p.moveTo(bx - L * lx, by - L * ly);
+        p.lineTo(bx + L * lx, by + L * ly);
+        p.lineTo(bx + M * sign * nx + L * lx, by + M * sign * ny + L * ly);
+        p.lineTo(bx + M * sign * nx - L * lx, by + M * sign * ny - L * ly);
         p.close();
         return p;
     }
 
-    private Path bandPath(float c1, float c2) {
-        float vx = -simUy, vy = simUx;
+    private Path bandPath(float nx, float ny, float c1, float c2) {
+        float lx = -ny, ly = nx;
         float L = getWidth() + getHeight() + 10f;
         Path p = new Path();
-        p.moveTo(c1 * simUx - L * vx, c1 * simUy - L * vy);
-        p.lineTo(c1 * simUx + L * vx, c1 * simUy + L * vy);
-        p.lineTo(c2 * simUx + L * vx, c2 * simUy + L * vy);
-        p.lineTo(c2 * simUx - L * vx, c2 * simUy - L * vy);
+        p.moveTo(c1 * nx - L * lx, c1 * ny - L * ly);
+        p.lineTo(c1 * nx + L * lx, c1 * ny + L * ly);
+        p.lineTo(c2 * nx + L * lx, c2 * ny + L * ly);
+        p.lineTo(c2 * nx - L * lx, c2 * ny - L * ly);
         p.close();
         return p;
     }
@@ -380,53 +358,73 @@ public class PageView extends View {
             drawTextPage(canvas, page, 0);
             return;
         }
-        float tF = simMinT + simP * simRange;
-        float flapW = 0.38f * simP * w;
-        if (flapW > simRange) flapW = simRange;
-        float cNew = tF - flapW;
+        boolean next = simDir >= 0;
+        float p = simP;
+        float base = next ? w * (1f - p) : w * p;
+        // 仿书页：左边缘是书脊，页翻动时左上/左下角固定；拖动的竖向分量让折线倾斜
+        float tilt = Math.max(-1f, Math.min(1f, simDy / Math.max(1f, Math.abs(simDx))));
+        float spread = tilt * 0.40f * w * Math.min(1f, 3f * p) * Math.min(1f, 3f * (1f - p));
+        spread = Math.max(-base * 0.95f, Math.min(base * 0.95f, spread));
+        float xTop = Math.max(0f, Math.min(w, next ? base - spread : base + spread));
+        float xBot = Math.max(0f, Math.min(w, next ? base + spread : base - spread));
 
-        // 下一页（或被翻过去的目标页）
+        // 折线从 (xTop,0) 到 (xBot,h)，法向量指向揭开的区域
+        float fdx = xBot - xTop;
+        float flen = (float) Math.sqrt(fdx * fdx + (float) h * h);
+        float nx = next ? h / flen : -h / flen;
+        float ny = next ? -fdx / flen : fdx / flen;
+        float c = nx * xTop; // ny*0 = 0
+        float flapW = 0.38f * p * w;
+        float cEdge = c + flapW;
+
+        // 目标页
         if (simNew != null) {
             int sc = canvas.save();
-            canvas.clipPath(halfPlanePath(cNew, false));
+            canvas.clipPath(halfPlanePath(nx, ny, cEdge, true));
             canvas.drawBitmap(simNew, 0, 0, null);
-            // 折页投在下一页上的阴影
             Paint sh = new Paint(Paint.ANTI_ALIAS_FLAG);
             float shW = Math.min(140f, w * 0.13f);
-            sh.setShader(new LinearGradient(cNew * simUx, cNew * simUy,
-                    (cNew - shW) * simUx, (cNew - shW) * simUy,
+            sh.setShader(new LinearGradient(cEdge * nx, cEdge * ny,
+                    (cEdge - shW) * nx, (cEdge - shW) * ny,
                     0x55000000, 0x00000000, Shader.TileMode.CLAMP));
             canvas.drawPaint(sh);
             canvas.restoreToCount(sc);
         }
 
-        // 当前页未卷起部分
+        // 当前页未翻起部分
         int sc2 = canvas.save();
-        canvas.clipPath(halfPlanePath(tF, true));
+        canvas.clipPath(halfPlanePath(nx, ny, c, false));
         canvas.drawBitmap(simOld, 0, 0, null);
         canvas.restoreToCount(sc2);
 
-        // 卷起的背面（镜像当前页靠近起始边的一条）
+        // 翻起的背面：把当前页最靠外侧的一条镜像折到折线旁
+        float maxN = -Float.MAX_VALUE;
+        float[] xs = {0, w, w, 0};
+        float[] ys = {0, 0, h, h};
+        for (int i = 0; i < 4; i++) {
+            float v = xs[i] * nx + ys[i] * ny;
+            if (v > maxN) maxN = v;
+        }
+        float axis = (c + maxN) * 0.5f;
         int sc3 = canvas.save();
-        canvas.clipPath(bandPath(cNew, tF));
-        float axis = (tF + simMinT) * 0.5f;
-        float a = 1f - 2f * simUx * simUx;
-        float b = -2f * simUx * simUy;
-        float d = 1f - 2f * simUy * simUy;
-        float tx = 2f * axis * simUx;
-        float ty = 2f * axis * simUy;
+        canvas.clipPath(bandPath(nx, ny, c, cEdge));
+        float a = 1f - 2f * nx * nx;
+        float b = -2f * nx * ny;
+        float d = 1f - 2f * ny * ny;
+        float tx = 2f * axis * nx;
+        float ty = 2f * axis * ny;
         Matrix m = new Matrix();
         m.setValues(new float[]{a, b, tx, b, d, ty, 0f, 0f, 1f});
         canvas.concat(m);
         canvas.drawBitmap(simOld, 0, 0, null);
         canvas.restoreToCount(sc3);
 
-        // 背面阴影，让折角有立体感
+        // 背面阴影
         int sc4 = canvas.save();
-        canvas.clipPath(bandPath(cNew, tF));
+        canvas.clipPath(bandPath(nx, ny, c, cEdge));
         Paint grad = new Paint(Paint.ANTI_ALIAS_FLAG);
-        grad.setShader(new LinearGradient(tF * simUx, tF * simUy,
-                cNew * simUx, cNew * simUy,
+        grad.setShader(new LinearGradient(c * nx, c * ny,
+                cEdge * nx, cEdge * ny,
                 0x33000000, 0x88000000, Shader.TileMode.CLAMP));
         canvas.drawPaint(grad);
         canvas.restoreToCount(sc4);
@@ -463,9 +461,8 @@ public class PageView extends View {
     private void simulateTap(int dir) {
         if (animating) return;
         simDir = dir;
-        simUx = dir > 0 ? -1f : 1f;
-        simUy = 0f;
-        computeSimBounds();
+        simDx = dir > 0 ? -1f : 1f;
+        simDy = 0f;
         recycleSimBitmaps();
         simOld = renderPageBitmap(page);
         simNew = renderPageBitmap(page + dir);
