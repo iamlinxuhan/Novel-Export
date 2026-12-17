@@ -702,7 +702,6 @@ public class PageView extends View {
     }
 
     private void simStartAnim() {
-        if (simRunning) return;
         simRunning = true;
         int w = getWidth(), h = getHeight();
         int dx, dy;
