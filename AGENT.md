@@ -129,6 +129,7 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
   - 翻页模式：上下一体滚动（`mode 0`，滑到底自动衔接下一章，滚到顶部附近自动向前插入上一章并保持画面位置不跳，连续无缝）、左右（`mode 1`）、覆盖（`mode 2`，新页覆盖旧页，页面背景随文字一起移动；左右/上下背景不动），`PageView` 实现。已移除仿真翻页。顶栏 A-/A+、导出；底栏 上一章/目录/下一章/设置。
   - 章节标题在正文中加粗显示（滚动模式的 TextView 与分页模式的 StaticLayout 均用 `StyleSpan(BOLD)`）。
   - 点击正文不会隐藏顶栏/底栏（已移除旧的点击切换栏显示逻辑）；仅打开目录/设置浮层时临时隐藏，关闭后恢复。
+  - 阅读页沉浸全屏：`ReaderActivity.applyFullscreen()` 隐藏系统底部导航栏（API 30+ 反射 `WindowInsetsController.hide(navigationBars)` + 划出临时显示，旧系统用 `SYSTEM_UI_FLAG_IMMERSIVE_STICKY`/`LAYOUT_HIDE_NAVIGATION`），`onWindowFocusChanged/onResume` 重新应用；状态栏保持显示（与番茄阅读页一致）。
   - 设置面板：20% 透明磨砂（`RenderEffect` 反射模糊，API 31+）；顶部/底部透明度滑块（0–100，`topTrans` / `bottomTrans`）、字号 12–36、行距 1.00–2.60、字体（默认/衬线/等宽）、主题（深色/纸色/护眼/图片）、背景图、护眼开关、翻页方式。
   - 目录/设置浮层打开时隐藏顶栏底栏（关闭恢复，`barsVisible`），面板 35% 透明。目录未下载章灰色 + `（未下载）`。
   - 阅读进度存 `history` SharedPreferences（`<bookId>` → `chapter:page:scroll:time`，兼容旧 `chapter:page:time`），`Store.saveProgress/loadProgress/lastRead`。分页模式恢复上次页码，滚动模式恢复章节内精确滚动偏移（`ReaderActivity.currentScrollPosition()`），重新打开定位到上次那一屏。

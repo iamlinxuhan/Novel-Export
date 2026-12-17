@@ -338,6 +338,7 @@ public class ReaderActivity extends Activity {
         root.bringChildToFront(bottomBar);
 
         setContentView(root);
+        applyFullscreen();
         applyMode();
     }
 
@@ -1134,6 +1135,45 @@ public class ReaderActivity extends Activity {
         });
         panel.addView(lv, new LinearLayout.LayoutParams(-1, dp(440)));
         showOverlay(panel);
+    }
+
+    void applyFullscreen() {
+        try {
+            Window w = getWindow();
+            View decor = w.getDecorView();
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                try {
+                    Object controller = View.class.getMethod("getWindowInsetsController").invoke(decor);
+                    if (controller != null) {
+                        Class<?> wic = Class.forName("android.view.WindowInsetsController");
+                        Class<?> type = Class.forName("android.view.WindowInsets$Type");
+                        int nav = (Integer) type.getMethod("navigationBars").invoke(null);
+                        wic.getMethod("hide", int.class).invoke(controller, nav);
+                        wic.getMethod("setSystemBarsBehavior", int.class).invoke(controller, 2);
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            decor.setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyFullscreen();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyFullscreen();
     }
 
     void toast(String s) {
