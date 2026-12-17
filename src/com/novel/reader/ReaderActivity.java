@@ -41,7 +41,7 @@ public class ReaderActivity extends Activity {
 
     Book book;
     int index = 0;
-    int mode = 0;      // 0 scroll(上下), 1 horizontal(左右), 2 cover(覆盖)
+    int mode = 0;      // 0 scroll(上下), 1 horizontal(左右), 2 cover(覆盖), 3 simulation(仿真)
     float fontSize = 18f;
     int fontFamily = 0;
     float lineMult = 1.45f;
@@ -356,7 +356,8 @@ public class ReaderActivity extends Activity {
     String modeLabel() {
         if (mode == 0) return "上下";
         if (mode == 1) return "左右";
-        return "覆盖";
+        if (mode == 2) return "覆盖";
+        return "仿真";
     }
 
     void applyBarAlpha() {
@@ -391,7 +392,8 @@ public class ReaderActivity extends Activity {
         } else {
             scrollView.setVisibility(View.GONE);
             pageView.setVisibility(View.VISIBLE);
-            pageView.setMode(mode == 2 ? PageView.MODE_COVER : PageView.MODE_HORIZONTAL);
+            pageView.setMode(mode == 2 ? PageView.MODE_COVER
+                    : (mode == 3 ? PageView.MODE_SIMULATION : PageView.MODE_HORIZONTAL));
             pageView.setTypeface(typeface());
             pageView.setLineMult(lineMult);
             pageView.setFontSize(fontSize);
@@ -970,7 +972,7 @@ public class ReaderActivity extends Activity {
         }));
 
         // 翻页
-        v.addView(choiceRow("翻页", new String[]{"上下", "左右", "覆盖"}, new int[]{0, 1, 2}, mode, new Pick() {
+        v.addView(choiceRow("翻页", new String[]{"上下", "左右", "覆盖", "仿真"}, new int[]{0, 1, 2, 3}, mode, new Pick() {
             public void onPick(int value) {
                 mode = value;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("mode", mode).apply();
