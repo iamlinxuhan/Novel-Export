@@ -290,7 +290,8 @@ public class PageView extends View {
         if (w <= 0 || h <= 0) return null;
         Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bm);
-        // 番茄抽帧确认：仿真卷起的是文字层，背景由根视图静态显示（背面不镜像背景）
+        // 页面快照包含背景图，和文字一起卷曲/镜像（番茄抽帧已确认）
+        drawPageBackground(c, w, h, 0);
         if (p >= 0 && p < pages) drawTextPage(c, p, 0);
         return bm;
     }
@@ -364,11 +365,15 @@ public class PageView extends View {
         float p = simP;
         float base = simForward ? w * (1f - p) : w * p;
         float tilt = Math.max(-1f, Math.min(1f, simDy / Math.max(1f, Math.abs(simDx))));
-        // 斜向拖动时折线倾斜，但两端始终落在上下边内，保证左上/左下角固定
-        float maxSpread = Math.min(base, w - base) * 0.9f;
-        float spread = tilt * maxSpread * Math.min(1f, 2.5f * Math.min(p, 1f - p) * 1.6f);
-        float xTop = Math.max(0f, Math.min(w, base - spread));
-        float xBot = Math.max(0f, Math.min(w, base + spread));
+        // 斜向拖动时折线倾斜，但两端始终落在上下边内，保证左上/左下角固定；
+        // 松手动画 p 可超过 1，让折线扫出屏幕、背面带自然收窄消失而不是突然跳页
+        float spread = 0f;
+        if (p > 0f && p < 1f) {
+            float maxSpread = Math.min(base, w - base) * 0.9f;
+            spread = tilt * maxSpread * Math.min(1f, 2.5f * Math.min(p, 1f - p) * 1.6f);
+        }
+        float xTop = base - spread;
+        float xBot = base + spread;
         float fdx = xBot - xTop;
         float flen = (float) Math.sqrt(fdx * fdx + (float) h * h);
         // n 指向揭开/卷起的一侧（当前页平铺区为 n·P <= c）
@@ -416,10 +421,10 @@ public class PageView extends View {
         Matrix mat = new Matrix();
         mat.setValues(new float[]{a, b, tx, b, dd, ty, 0f, 0f, 1f});
         simPaint.setColorFilter(null);
-        simPaint.setAlpha(200);
+        simPaint.setAlpha(190);
         canvas.drawBitmap(simTurn, mat, simPaint);
         simPaint.setAlpha(255);
-        simPaint.setColor(0x2A000000);
+        simPaint.setColor(0x30000000);
         canvas.drawPaint(simPaint);
         canvas.restoreToCount(sc3);
     }
@@ -427,9 +432,9 @@ public class PageView extends View {
     private void animateSim(final boolean turn) {
         if (simAnim != null) simAnim.cancel();
         final float from = simP;
-        final float to = turn ? 1f : 0f;
+        final float to = turn ? 1.65f : 0f;
         simAnim = ValueAnimator.ofFloat(from, to);
-        simAnim.setDuration(turn ? 280 : 180);
+        simAnim.setDuration(turn ? Math.max(200, (int) (Math.abs(to - from) * 360f)) : 180);
         simAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             public void onAnimationUpdate(ValueAnimator v) {
                 simP = (Float) v.getAnimatedValue();
