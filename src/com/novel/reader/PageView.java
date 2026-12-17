@@ -11,7 +11,12 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.PointF;
+import android.graphics.PorterDuff;
+import android.graphics.Region;
 import android.graphics.Shader;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -55,21 +60,46 @@ public class PageView extends View {
     private final Paint bgPaint = new Paint();
     private final Rect bgRect = new Rect();
 
-    // 仿真翻页状态（书页沿折线卷起：左边缘书脊固定，背景随页面卷曲）
-    private Bitmap simTurn, simReveal;
-    private float simDx = 0f, simDy = 0f;
-    private float simP = 0f;
-    private boolean simDragging = false;
-    private boolean simForward = true;
-    private int simDir = 0;
-    private ValueAnimator simAnim;
-    private final Paint simPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
     private float downX, downY, drag = 0f;
     private boolean dragging = false;
     private boolean animating = false;
     private ValueAnimator anim;
     private Listener listener;
+
+    // 仿真翻页状态（移植自经典 SimulationPageAnim / 番茄同款算法）
+    private Bitmap simCur, simNext;
+    private boolean simDragging = false;
+    private boolean simRunning = false;
+    private boolean simCancel = false;
+    private boolean simMove = false;
+    private boolean simNextDir = false;
+    private int simDir = 0;
+    private int simMoveX = 0, simMoveY = 0;
+    private float simStartX, simStartY;
+    private float simTouchX = 0.01f, simTouchY = 0.01f;
+    private float simCornerX = 1, simCornerY = 1;
+    private boolean simRTandLB;
+    private float simDegrees;
+    private float simTouchCornerDis;
+    private float simMaxLength;
+    private final Path simPath0 = new Path();
+    private final Path simPath1 = new Path();
+    private final Path simXor = new Path();
+    private final PointF simStart1 = new PointF();
+    private final PointF simCtrl1 = new PointF();
+    private final PointF simVertex1 = new PointF();
+    private final PointF simEnd1 = new PointF();
+    private final PointF simStart2 = new PointF();
+    private final PointF simCtrl2 = new PointF();
+    private final PointF simVertex2 = new PointF();
+    private final PointF simEnd2 = new PointF();
+    private final Matrix simMatrix = new Matrix();
+    private final float[] simMatrixArray = {0, 0, 0, 0, 0, 0, 0, 0, 1f};
+    private final Paint simPaint = new Paint();
+    private GradientDrawable simBackShadowLR, simBackShadowRL;
+    private GradientDrawable simFolderShadowLR, simFolderShadowRL;
+    private GradientDrawable simFrontShadowLR, simFrontShadowRL, simFrontShadowTB, simFrontShadowBT;
+    private ValueAnimator simAnim;
 
     public PageView(Context c) {
         super(c);
@@ -81,6 +111,30 @@ public class PageView extends View {
         paint.setColor(textColor);
         setFocusable(true);
         setClickable(true);
+        initSimDrawables();
+    }
+
+    private void initSimDrawables() {
+        simPaint.setStyle(Paint.Style.FILL);
+        int[] folderColors = {0x00333333, 0xb0333333};
+        simFolderShadowRL = new GradientDrawable(GradientDrawable.Orientation.RIGHT_LEFT, folderColors);
+        simFolderShadowRL.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        simFolderShadowLR = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, folderColors);
+        simFolderShadowLR.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        int[] backColors = {0xff111111, 0x111111};
+        simBackShadowRL = new GradientDrawable(GradientDrawable.Orientation.RIGHT_LEFT, backColors);
+        simBackShadowRL.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        simBackShadowLR = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, backColors);
+        simBackShadowLR.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        int[] frontColors = {0x80111111, 0x111111};
+        simFrontShadowLR = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, frontColors);
+        simFrontShadowLR.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        simFrontShadowRL = new GradientDrawable(GradientDrawable.Orientation.RIGHT_LEFT, frontColors);
+        simFrontShadowRL.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        simFrontShadowTB = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, frontColors);
+        simFrontShadowTB.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        simFrontShadowBT = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, frontColors);
+        simFrontShadowBT.setGradientType(GradientDrawable.LINEAR_GRADIENT);
     }
 
     private float sp(float v) {
@@ -258,8 +312,8 @@ public class PageView extends View {
     protected void onDraw(Canvas canvas) {
         if (layout == null) return;
         int w = getWidth();
-        if (mode == MODE_SIMULATION && (simDragging || simP > 0f)) {
-            drawSimulation(canvas);
+        if (mode == MODE_SIMULATION && (simDragging || simRunning)) {
+            simDrawMove(canvas);
             return;
         }
         if (drag == 0) {
@@ -288,169 +342,413 @@ public class PageView extends View {
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return null;
-        Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
         Canvas c = new Canvas(bm);
-        // 页面快照包含背景图，和文字一起卷曲/镜像（番茄抽帧已确认）
         drawPageBackground(c, w, h, 0);
         if (p >= 0 && p < pages) drawTextPage(c, p, 0);
         return bm;
     }
 
-    private void beginSimDrag(float touchX, float touchY, int dir) {
-        simDir = dir;
-        simForward = dir > 0;
-        simDx = 0f;
-        simDy = 0f;
-        simP = 0f;
-        recycleSimBitmaps();
-        simTurn = renderPageBitmap(page);
-        simReveal = renderPageBitmap(page + dir);
-        simDragging = true;
-    }
-
-    private void updateSimDrag(float touchX, float touchY) {
-        int w = getWidth();
-        if (w <= 0) return;
-        simDx = touchX - downX;
-        simDy = touchY - downY;
-        simP = Math.min(1f, Math.abs(simDx) / (0.55f * w));
-        invalidate();
-    }
-
     private void recycleSimBitmaps() {
-        if (simTurn != null) {
-            try { simTurn.recycle(); } catch (Throwable ignored) {}
-            simTurn = null;
+        if (simCur != null) {
+            try { simCur.recycle(); } catch (Throwable ignored) {}
+            simCur = null;
         }
-        if (simReveal != null) {
-            try { simReveal.recycle(); } catch (Throwable ignored) {}
-            simReveal = null;
+        if (simNext != null) {
+            try { simNext.recycle(); } catch (Throwable ignored) {}
+            simNext = null;
         }
     }
 
-    private Path halfPlanePath(float nx, float ny, float c, boolean greater) {
-        float lx = -ny, ly = nx;
-        float L = getWidth() + getHeight() + 10f;
-        float M = 2f * L;
-        float sign = greater ? 1f : -1f;
-        Path p = new Path();
-        float bx = c * nx, by = c * ny;
-        p.moveTo(bx - L * lx, by - L * ly);
-        p.lineTo(bx + L * lx, by + L * ly);
-        p.lineTo(bx + M * sign * nx + L * lx, by + M * sign * ny + L * ly);
-        p.lineTo(bx + M * sign * nx - L * lx, by + M * sign * ny - L * ly);
-        p.close();
-        return p;
+    private void simInitTouch() {
+        simTouchX = 0.01f;
+        simTouchY = 0.01f;
+        simStartX = 0f;
+        simStartY = 0f;
+        simCornerX = 1;
+        simCornerY = 1;
+        simMaxLength = (float) Math.hypot(getWidth(), getHeight());
     }
 
-    private Path bandPath(float nx, float ny, float c1, float c2) {
-        float lx = -ny, ly = nx;
-        float L = getWidth() + getHeight() + 10f;
-        Path p = new Path();
-        p.moveTo(c1 * nx - L * lx, c1 * ny - L * ly);
-        p.lineTo(c1 * nx + L * lx, c1 * ny + L * ly);
-        p.lineTo(c2 * nx + L * lx, c2 * ny + L * ly);
-        p.lineTo(c2 * nx - L * lx, c2 * ny - L * ly);
-        p.close();
-        return p;
+    private void simCalcCornerXY(float x, float y) {
+        int w = getWidth(), h = getHeight();
+        simCornerX = x <= w / 2f ? 0 : w;
+        simCornerY = y <= h / 2f ? 0 : h;
+        simRTandLB = (simCornerX == 0 && simCornerY == h) || (simCornerX == w && simCornerY == 0);
     }
 
-    private void drawSimulation(Canvas canvas) {
-        int w = getWidth();
+    private void simSetDirection(int dir) {
+        simDir = dir;
+        simNextDir = dir > 0;
+        int w = getWidth(), h = getHeight();
+        if (dir < 0) {
+            if (simStartX > w / 2f) simCalcCornerXY(simStartX, h);
+            else simCalcCornerXY(w - simStartX, h);
+        } else {
+            if (w / 2f > simStartX) simCalcCornerXY(w - simStartX, simStartY);
+        }
+    }
+
+    private void simSetTouchPoint(float x, float y) {
+        simTouchX = x;
+        simTouchY = y;
         int h = getHeight();
-        if (simTurn == null || simReveal == null || simP <= 0.0001f) {
+        if ((simStartY > h / 3f && simStartY < h * 2f / 3f) || simDir < 0) {
+            simTouchY = h;
+        }
+        if (simStartY > h / 3f && simStartY < h / 2f && simDir > 0) {
+            simTouchY = 1f;
+        }
+    }
+
+    private PointF simCross(PointF p1, PointF p2, PointF p3, PointF p4) {
+        PointF out = new PointF();
+        float a1 = (p2.y - p1.y) / (p2.x - p1.x);
+        float b1 = ((p1.x * p2.y) - (p2.x * p1.y)) / (p1.x - p2.x);
+        float a2 = (p4.y - p3.y) / (p4.x - p3.x);
+        float b2 = ((p3.x * p4.y) - (p4.x * p3.y)) / (p3.x - p4.x);
+        out.x = (b2 - b1) / (a1 - a2);
+        out.y = a1 * out.x + b1;
+        return out;
+    }
+
+    private void simCalcPoints() {
+        int w = getWidth(), h = getHeight();
+        float midX = (simTouchX + simCornerX) / 2f;
+        float midY = (simTouchY + simCornerY) / 2f;
+        simCtrl1.x = midX - (simCornerY - midY) * (simCornerY - midY) / (simCornerX - midX);
+        simCtrl1.y = simCornerY;
+        simCtrl2.x = simCornerX;
+        float f4 = simCornerY - midY;
+        if (f4 == 0f) {
+            simCtrl2.y = midY - (simCornerX - midX) * (simCornerX - midX) / 0.1f;
+        } else {
+            simCtrl2.y = midY - (simCornerX - midX) * (simCornerX - midX) / f4;
+        }
+        simStart1.x = simCtrl1.x - (simCornerX - simCtrl1.x) / 2f;
+        simStart1.y = simCornerY;
+        if (simTouchX > 0 && simTouchX < w) {
+            if (simStart1.x < 0 || simStart1.x > w) {
+                if (simStart1.x < 0) simStart1.x = w - simStart1.x;
+                float f1 = Math.abs(simCornerX - simTouchX);
+                if (f1 < 0.0001f) f1 = 0.0001f;
+                float f2 = w * f1 / simStart1.x;
+                simTouchX = Math.abs(simCornerX - f2);
+                float f3 = Math.abs(simCornerX - simTouchX) * Math.abs(simCornerY - simTouchY) / f1;
+                simTouchY = Math.abs(simCornerY - f3);
+                midX = (simTouchX + simCornerX) / 2f;
+                midY = (simTouchY + simCornerY) / 2f;
+                simCtrl1.x = midX - (simCornerY - midY) * (simCornerY - midY) / (simCornerX - midX);
+                simCtrl1.y = simCornerY;
+                simCtrl2.x = simCornerX;
+                float f5 = simCornerY - midY;
+                if (f5 == 0f) {
+                    simCtrl2.y = midY - (simCornerX - midX) * (simCornerX - midX) / 0.1f;
+                } else {
+                    simCtrl2.y = midY - (simCornerX - midX) * (simCornerX - midX) / f5;
+                }
+                simStart1.x = simCtrl1.x - (simCornerX - simCtrl1.x) / 2f;
+            }
+        }
+        simStart2.x = simCornerX;
+        simStart2.y = simCtrl2.y - (simCornerY - simCtrl2.y) / 2f;
+        simTouchCornerDis = (float) Math.hypot(simTouchX - simCornerX, simTouchY - simCornerY);
+        try {
+            simEnd1.set(simCross(new PointF(simTouchX, simTouchY), simCtrl1, simStart1, simStart2));
+            simEnd2.set(simCross(new PointF(simTouchX, simTouchY), simCtrl2, simStart1, simStart2));
+        } catch (Throwable ignored) {
+        }
+        simVertex1.x = (simStart1.x + 2 * simCtrl1.x + simEnd1.x) / 4f;
+        simVertex1.y = (2 * simCtrl1.y + simStart1.y + simEnd1.y) / 4f;
+        simVertex2.x = (simStart2.x + 2 * simCtrl2.x + simEnd2.x) / 4f;
+        simVertex2.y = (2 * simCtrl2.y + simStart2.y + simEnd2.y) / 4f;
+    }
+
+    private void simClipOutsidePath0(Canvas canvas) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            simXor.reset();
+            simXor.moveTo(0f, 0f);
+            simXor.lineTo(canvas.getWidth(), 0f);
+            simXor.lineTo(canvas.getWidth(), canvas.getHeight());
+            simXor.lineTo(0f, canvas.getHeight());
+            simXor.close();
+            simXor.op(simPath0, Path.Op.XOR);
+            canvas.clipPath(simXor);
+        } else {
+            canvas.clipPath(simPath0, Region.Op.XOR);
+        }
+    }
+
+    private void simDrawCurrentPageArea(Canvas canvas, Bitmap bitmap) {
+        simPath0.reset();
+        simPath0.moveTo(simStart1.x, simStart1.y);
+        simPath0.quadTo(simCtrl1.x, simCtrl1.y, simEnd1.x, simEnd1.y);
+        simPath0.lineTo(simTouchX, simTouchY);
+        simPath0.lineTo(simEnd2.x, simEnd2.y);
+        simPath0.quadTo(simCtrl2.x, simCtrl2.y, simStart2.x, simStart2.y);
+        simPath0.lineTo(simCornerX, simCornerY);
+        simPath0.close();
+        canvas.save();
+        try {
+            simClipOutsidePath0(canvas);
+        } catch (Throwable ignored) {
+        }
+        canvas.drawBitmap(bitmap, 0, 0, null);
+        try { canvas.restore(); } catch (Throwable ignored) {}
+    }
+
+    private void simDrawNextPageAreaAndShadow(Canvas canvas, Bitmap bitmap) {
+        simPath1.reset();
+        simPath1.moveTo(simStart1.x, simStart1.y);
+        simPath1.lineTo(simVertex1.x, simVertex1.y);
+        simPath1.lineTo(simVertex2.x, simVertex2.y);
+        simPath1.lineTo(simStart2.x, simStart2.y);
+        simPath1.lineTo(simCornerX, simCornerY);
+        simPath1.close();
+        simDegrees = (float) Math.toDegrees(Math.atan2(simCtrl1.x - simCornerX, simCtrl2.y - simCornerY));
+        int leftx, rightx;
+        GradientDrawable shadow;
+        if (simRTandLB) {
+            leftx = (int) simStart1.x;
+            rightx = (int) (simStart1.x + simTouchCornerDis / 4);
+            shadow = simBackShadowLR;
+        } else {
+            leftx = (int) (simStart1.x - simTouchCornerDis / 4);
+            rightx = (int) simStart1.x;
+            shadow = simBackShadowRL;
+        }
+        canvas.save();
+        try {
+            canvas.clipPath(simPath0);
+            canvas.clipPath(simPath1, Region.Op.INTERSECT);
+        } catch (Throwable ignored) {
+        }
+        canvas.drawBitmap(bitmap, 0, 0, null);
+        canvas.rotate(simDegrees, simStart1.x, simStart1.y);
+        shadow.setBounds(leftx, (int) simStart1.y, rightx, (int) (simMaxLength + simStart1.y));
+        shadow.draw(canvas);
+        canvas.restore();
+    }
+
+    private void simDrawCurrentPageShadow(Canvas canvas) {
+        double degree;
+        if (simRTandLB) {
+            degree = Math.PI / 4 - Math.atan2(simCtrl1.y - simTouchY, simTouchX - simCtrl1.x);
+        } else {
+            degree = Math.PI / 4 - Math.atan2(simTouchY - simCtrl1.y, simTouchX - simCtrl1.x);
+        }
+        double d1 = 25 * 1.414 * Math.cos(degree);
+        double d2 = 25 * 1.414 * Math.sin(degree);
+        float x = (float) (simTouchX + d1);
+        float y = simRTandLB ? (float) (simTouchY + d2) : (float) (simTouchY - d2);
+        simPath1.reset();
+        simPath1.moveTo(x, y);
+        simPath1.lineTo(simTouchX, simTouchY);
+        simPath1.lineTo(simCtrl1.x, simCtrl1.y);
+        simPath1.lineTo(simStart1.x, simStart1.y);
+        simPath1.close();
+        int w = getWidth(), h = getHeight();
+        float rotateDegrees;
+        canvas.save();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                simXor.reset();
+                simXor.moveTo(0f, 0f);
+                simXor.lineTo(w, 0f);
+                simXor.lineTo(w, h);
+                simXor.lineTo(0f, h);
+                simXor.close();
+                simXor.op(simPath0, Path.Op.XOR);
+                canvas.clipPath(simXor);
+            } else {
+                canvas.clipPath(simPath0, Region.Op.XOR);
+            }
+            canvas.clipPath(simPath1, Region.Op.INTERSECT);
+        } catch (Throwable ignored) {
+        }
+        int leftx, rightx;
+        GradientDrawable shadow;
+        if (simRTandLB) {
+            leftx = (int) simCtrl1.x;
+            rightx = (int) simCtrl1.x + 25;
+            shadow = simFrontShadowLR;
+        } else {
+            leftx = (int) (simCtrl1.x - 25);
+            rightx = (int) simCtrl1.x + 1;
+            shadow = simFrontShadowRL;
+        }
+        rotateDegrees = (float) Math.toDegrees(Math.atan2(simTouchX - simCtrl1.x, simCtrl1.y - simTouchY));
+        canvas.rotate(rotateDegrees, simCtrl1.x, simCtrl1.y);
+        shadow.setBounds(leftx, (int) (simCtrl1.y - simMaxLength), rightx, (int) simCtrl1.y);
+        shadow.draw(canvas);
+        canvas.restore();
+
+        simPath1.reset();
+        simPath1.moveTo(x, y);
+        simPath1.lineTo(simTouchX, simTouchY);
+        simPath1.lineTo(simCtrl2.x, simCtrl2.y);
+        simPath1.lineTo(simStart2.x, simStart2.y);
+        simPath1.close();
+        canvas.save();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                simXor.reset();
+                simXor.moveTo(0f, 0f);
+                simXor.lineTo(w, 0f);
+                simXor.lineTo(w, h);
+                simXor.lineTo(0f, h);
+                simXor.close();
+                simXor.op(simPath0, Path.Op.XOR);
+                canvas.clipPath(simXor);
+            } else {
+                canvas.clipPath(simPath0, Region.Op.XOR);
+            }
+            canvas.clipPath(simPath1, Region.Op.INTERSECT);
+        } catch (Throwable ignored) {
+        }
+        if (simRTandLB) {
+            leftx = (int) simCtrl2.y;
+            rightx = (int) (simCtrl2.y + 25);
+            shadow = simFrontShadowTB;
+        } else {
+            leftx = (int) (simCtrl2.y - 25);
+            rightx = (int) simCtrl2.y + 1;
+            shadow = simFrontShadowBT;
+        }
+        rotateDegrees = (float) Math.toDegrees(Math.atan2(simCtrl2.y - simTouchY, simCtrl2.x - simTouchX));
+        canvas.rotate(rotateDegrees, simCtrl2.x, simCtrl2.y);
+        float temp = simCtrl2.y < 0 ? simCtrl2.y - h : simCtrl2.y;
+        int hmg = (int) Math.hypot(simCtrl2.x, temp);
+        if (hmg > simMaxLength) {
+            shadow.setBounds((int) (simCtrl2.x - 25) - hmg, leftx,
+                    (int) (simCtrl2.x + simMaxLength) - hmg, rightx);
+        } else {
+            shadow.setBounds((int) (simCtrl2.x - simMaxLength), leftx,
+                    (int) simCtrl2.x, rightx);
+        }
+        shadow.draw(canvas);
+        canvas.restore();
+    }
+
+    private void simDrawCurrentBackArea(Canvas canvas, Bitmap bitmap) {
+        int i = (int) (simStart1.x + simCtrl1.x) / 2;
+        float f1 = Math.abs(i - simCtrl1.x);
+        int i1 = (int) (simStart2.y + simCtrl2.y) / 2;
+        float f2 = Math.abs(i1 - simCtrl2.y);
+        float f3 = Math.min(f1, f2);
+        simPath1.reset();
+        simPath1.moveTo(simVertex2.x, simVertex2.y);
+        simPath1.lineTo(simVertex1.x, simVertex1.y);
+        simPath1.lineTo(simEnd1.x, simEnd1.y);
+        simPath1.lineTo(simTouchX, simTouchY);
+        simPath1.lineTo(simEnd2.x, simEnd2.y);
+        simPath1.close();
+        GradientDrawable shadow;
+        int left, right;
+        if (simRTandLB) {
+            left = (int) (simStart1.x - 1);
+            right = (int) (simStart1.x + f3 + 1);
+            shadow = simFolderShadowLR;
+        } else {
+            left = (int) (simStart1.x - f3 - 1);
+            right = (int) (simStart1.x + 1);
+            shadow = simFolderShadowRL;
+        }
+        canvas.save();
+        try {
+            canvas.clipPath(simPath0);
+            canvas.clipPath(simPath1, Region.Op.INTERSECT);
+        } catch (Throwable ignored) {
+        }
+        simPaint.setColorFilter(null);
+        int color = bitmap.getPixel(1, 1);
+        int red = (color & 0xff0000) >> 16;
+        int green = (color & 0x00ff00) >> 8;
+        int blue = color & 0x00ff;
+        int tempColor = android.graphics.Color.argb(200, red, green, blue);
+        float dis = (float) Math.hypot(simCornerX - simCtrl1.x, simCtrl2.y - simCornerY);
+        if (dis == 0f) dis = 0.0001f;
+        float f8 = (simCornerX - simCtrl1.x) / dis;
+        float f9 = (simCtrl2.y - simCornerY) / dis;
+        simMatrixArray[0] = 1 - 2 * f9 * f9;
+        simMatrixArray[1] = 2 * f8 * f9;
+        simMatrixArray[3] = simMatrixArray[1];
+        simMatrixArray[4] = 1 - 2 * f8 * f8;
+        simMatrix.reset();
+        simMatrix.setValues(simMatrixArray);
+        simMatrix.preTranslate(-simCtrl1.x, -simCtrl1.y);
+        simMatrix.postTranslate(simCtrl1.x, simCtrl1.y);
+        canvas.drawBitmap(bitmap, simMatrix, simPaint);
+        canvas.drawColor(tempColor);
+        simPaint.setColorFilter(null);
+        canvas.rotate(simDegrees, simStart1.x, simStart1.y);
+        shadow.setBounds(left, (int) simStart1.y, right, (int) (simStart1.y + simMaxLength));
+        shadow.draw(canvas);
+        canvas.restore();
+    }
+
+    private void simDrawMove(Canvas canvas) {
+        simCalcPoints();
+        Bitmap cur = simNextDir ? simCur : simNext;
+        Bitmap nxt = simNextDir ? simNext : simCur;
+        if (cur == null || nxt == null) {
             drawTextPage(canvas, page, 0);
             return;
         }
-        float p = simP;
-        float base = simForward ? w * (1f - p) : w * p;
-        float tilt = Math.max(-1f, Math.min(1f, simDy / Math.max(1f, Math.abs(simDx))));
-        // 斜向拖动时折线倾斜，但两端始终落在上下边内，保证左上/左下角固定；
-        // 松手动画 p 可超过 1，让折线扫出屏幕、背面带自然收窄消失而不是突然跳页
-        float spread = 0f;
-        if (p > 0f && p < 1f) {
-            float maxSpread = Math.min(base, w - base) * 0.9f;
-            spread = tilt * maxSpread * Math.min(1f, 2.5f * Math.min(p, 1f - p) * 1.6f);
-        }
-        float xTop = base - spread;
-        float xBot = base + spread;
-        float fdx = xBot - xTop;
-        float flen = (float) Math.sqrt(fdx * fdx + (float) h * h);
-        // n 指向揭开/卷起的一侧（当前页平铺区为 n·P <= c）
-        float nx = (simForward ? h : -h) / flen;
-        float ny = (simForward ? -fdx : fdx) / flen;
-        float c = nx * xTop;
-        float flapW = 0.38f * p * w;
-        if (flapW < 0f) flapW = 0f;
-        float cEdge = c + flapW;
-
-        // 目标页（露出的下一页）
-        int sc = canvas.save();
-        canvas.clipPath(halfPlanePath(nx, ny, cEdge, true));
-        canvas.drawBitmap(simReveal, 0, 0, null);
-        Paint sh = new Paint(Paint.ANTI_ALIAS_FLAG);
-        float shW = Math.min(140f, w * 0.13f);
-        sh.setShader(new LinearGradient(cEdge * nx, cEdge * ny,
-                (cEdge - shW) * nx, (cEdge - shW) * ny,
-                0x55000000, 0x00000000, Shader.TileMode.CLAMP));
-        canvas.drawPaint(sh);
-        canvas.restoreToCount(sc);
-
-        // 当前页未卷起部分
-        int sc2 = canvas.save();
-        canvas.clipPath(halfPlanePath(nx, ny, c, false));
-        canvas.drawBitmap(simTurn, 0, 0, null);
-        canvas.restoreToCount(sc2);
-
-        // 翻起的背面：镜像当前页靠外侧的一条，带半透明和阴影
-        float maxN = -Float.MAX_VALUE;
-        float[] xs = {0, w, w, 0};
-        float[] ys = {0, 0, h, h};
-        for (int i = 0; i < 4; i++) {
-            float v = xs[i] * nx + ys[i] * ny;
-            if (v > maxN) maxN = v;
-        }
-        float axis = (c + maxN) * 0.5f;
-        int sc3 = canvas.save();
-        canvas.clipPath(bandPath(nx, ny, c, cEdge));
-        float a = 1f - 2f * nx * nx;
-        float b = -2f * nx * ny;
-        float dd = 1f - 2f * ny * ny;
-        float tx = 2f * axis * nx;
-        float ty = 2f * axis * ny;
-        Matrix mat = new Matrix();
-        mat.setValues(new float[]{a, b, tx, b, dd, ty, 0f, 0f, 1f});
-        simPaint.setColorFilter(null);
-        simPaint.setAlpha(190);
-        canvas.drawBitmap(simTurn, mat, simPaint);
-        simPaint.setAlpha(255);
-        simPaint.setColor(0x30000000);
-        canvas.drawPaint(simPaint);
-        canvas.restoreToCount(sc3);
+        simDrawCurrentPageArea(canvas, cur);
+        simDrawNextPageAreaAndShadow(canvas, nxt);
+        simDrawCurrentPageShadow(canvas);
+        simDrawCurrentBackArea(canvas, cur);
     }
 
-    private void animateSim(final boolean turn) {
+    private void simStartAnim() {
+        if (simRunning) return;
+        simRunning = true;
+        int w = getWidth(), h = getHeight();
+        int dx, dy;
+        if (simCancel) {
+            if (simCornerX > 0 && simNextDir) {
+                dx = (int) (w - simTouchX);
+            } else {
+                dx = -(int) simTouchX;
+            }
+            if (!simNextDir) {
+                dx = (int) -(w + simTouchX);
+            }
+            if (simCornerY > 0) dy = (int) (h - simTouchY);
+            else dy = -(int) simTouchY;
+        } else {
+            if (simCornerX > 0 && simNextDir) {
+                dx = -(int) (w + simTouchX);
+            } else {
+                dx = (int) (w - simTouchX + w);
+            }
+            if (simCornerY > 0) dy = (int) (h - simTouchY);
+            else dy = (int) (1 - simTouchY);
+        }
+        final float fromX = simTouchX, fromY = simTouchY;
+        final float toX = simTouchX + dx, toY = simTouchY + dy;
         if (simAnim != null) simAnim.cancel();
-        final float from = simP;
-        final float to = turn ? 1.65f : 0f;
-        simAnim = ValueAnimator.ofFloat(from, to);
-        simAnim.setDuration(turn ? Math.max(200, (int) (Math.abs(to - from) * 360f)) : 180);
+        simAnim = ValueAnimator.ofFloat(0f, 1f);
+        simAnim.setDuration(400);
+        simAnim.setInterpolator(new android.view.animation.LinearInterpolator());
         simAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            public void onAnimationUpdate(ValueAnimator v) {
-                simP = (Float) v.getAnimatedValue();
+            public void onAnimationUpdate(ValueAnimator a) {
+                float t = (Float) a.getAnimatedValue();
+                simSetTouchPoint(fromX + (toX - fromX) * t, fromY + (toY - fromY) * t);
                 invalidate();
             }
         });
         simAnim.addListener(new AnimatorListenerAdapter() {
             @Override
             public void onAnimationEnd(Animator a) {
-                animating = false;
+                simRunning = false;
                 simDragging = false;
-                if (turn) {
-                    if (simDir > 0) nextPageInternal();
+                animating = false;
+                if (!simCancel) {
+                    if (simNextDir) nextPageInternal();
                     else if (simDir < 0) prevPageInternal();
                 }
-                simP = 0f;
                 recycleSimBitmaps();
                 invalidate();
             }
@@ -459,18 +757,30 @@ public class PageView extends View {
         simAnim.start();
     }
 
-    private void simulateTap(int dir) {
+    private void simBeginTurn(int dir) {
+        simSetDirection(dir);
+        int w = getWidth(), h = getHeight();
+        simMaxLength = (float) Math.hypot(w, h);
+        recycleSimBitmaps();
+        simCur = renderPageBitmap(page);
+        simNext = renderPageBitmap(page + dir);
+        simDragging = true;
+    }
+
+    private void simTap(int dir) {
         if (animating) return;
         simDir = dir;
-        simForward = dir > 0;
-        simDx = simForward ? -1f : 1f;
-        simDy = 0f;
-        simP = 0f;
-        recycleSimBitmaps();
-        simTurn = renderPageBitmap(page);
-        simReveal = renderPageBitmap(page + dir);
-        simDragging = true;
-        animateSim(true);
+        simNextDir = dir > 0;
+        int w = getWidth(), h = getHeight();
+        simStartX = dir > 0 ? w * 0.9f : w * 0.1f;
+        simStartY = h * 0.5f;
+        simCalcCornerXY(simStartX, simStartY);
+        simSetTouchPoint(simStartX, simStartY);
+        simBeginTurn(dir);
+        simSetTouchPoint(simStartX, simStartY);
+        simCancel = false;
+        simMove = true;
+        simStartAnim();
     }
 
     private void animateTo(final float target, final boolean doTurn) {
@@ -526,21 +836,44 @@ public class PageView extends View {
                 downY = e.getY();
                 drag = 0;
                 dragging = false;
-                simDragging = false;
+                if (mode == MODE_SIMULATION) {
+                    simInitTouch();
+                    simStartX = downX;
+                    simStartY = downY;
+                    simCalcCornerXY(downX, downY);
+                    simDir = 0;
+                    simNextDir = false;
+                    simCancel = false;
+                    simMove = false;
+                    simDragging = false;
+                    simRunning = false;
+                    simMoveX = 0;
+                    simMoveY = 0;
+                    simSetTouchPoint(downX, downY);
+                }
                 return true;
             case MotionEvent.ACTION_MOVE:
                 float dx = e.getX() - downX;
                 float dy = e.getY() - downY;
                 if (mode == MODE_SIMULATION) {
-                    if (!dragging && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
-                        if (Math.abs(dx) < 1f) return true;
-                        int dir = dx < 0 ? 1 : -1;
-                        if (Math.abs(dy) > Math.abs(dx) * 2.6f) return true;
-                        dragging = true;
-                        beginSimDrag(e.getX(), e.getY(), dir);
+                    float x = e.getX(), y = e.getY();
+                    int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    if (!simMove) {
+                        simMove = Math.abs(x - simStartX) > slop || Math.abs(y - simStartY) > slop;
                     }
-                    if (dragging && simDragging) {
-                        updateSimDrag(e.getX(), e.getY());
+                    if (simMove) {
+                        if (!simDragging) {
+                            int dir = (x - simStartX > 0) ? -1 : 1;
+                            simBeginTurn(dir);
+                        } else {
+                            if (simNextDir) simCancel = (x - simMoveX > 0);
+                            else simCancel = (x - simMoveX < 0);
+                        }
+                        simMoveX = (int) x;
+                        simMoveY = (int) y;
+                        simSetTouchPoint(x, y);
+                        simRunning = true;
+                        invalidate();
                     }
                     return true;
                 }
@@ -554,28 +887,29 @@ public class PageView extends View {
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                if (dragging) {
-                    if (mode == MODE_SIMULATION && (simDragging || simP > 0f)) {
-                        float ddx = e.getX() - downX, ddy = e.getY() - downY;
-                        boolean turn = e.getActionMasked() != MotionEvent.ACTION_CANCEL
-                                && Math.hypot(ddx, ddy) > Math.min(getWidth(), getHeight()) * 0.16f;
-                        animateSim(turn);
+                if (mode == MODE_SIMULATION) {
+                    if (simMove) {
+                        if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) simCancel = true;
+                        simStartAnim();
                     } else {
+                        float x = e.getX();
                         int w = getWidth();
-                        if (drag < -w / 5f) animateTo(-w, true);
-                        else if (drag > w / 5f) animateTo(w, true);
-                        else animateTo(0, false);
+                        if (x < w / 3f) simTap(-1);
+                        else if (x > w * 2f / 3f) simTap(1);
                     }
+                    dragging = false;
+                    return true;
+                }
+                if (dragging) {
+                    int w = getWidth();
+                    if (drag < -w / 5f) animateTo(-w, true);
+                    else if (drag > w / 5f) animateTo(w, true);
+                    else animateTo(0, false);
                 } else {
                     float x = e.getX();
                     int w = getWidth();
-                    if (mode == MODE_SIMULATION) {
-                        if (x < w / 3f) simulateTap(-1);
-                        else if (x > w * 2f / 3f) simulateTap(1);
-                    } else {
-                        if (x < w / 3f) animateTo(1f, true);      // 左侧上一页（用微小位移触发翻转）
-                        else if (x > w * 2f / 3f) animateTo(-1f, true); // 右侧下一页
-                    }
+                    if (x < w / 3f) animateTo(1f, true);      // 左侧上一页（用微小位移触发翻转）
+                    else if (x > w * 2f / 3f) animateTo(-1f, true); // 右侧下一页
                 }
                 dragging = false;
                 return true;

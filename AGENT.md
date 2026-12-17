@@ -127,7 +127,7 @@ export PATH=$ANDROID_HOME/build-tools/34.0.0:$PATH
 - 长按书架书 → 导出 TXT/EPUB 弹窗；默认导出格式在设置里预选（`app` prefs `exportFmt`：0 询问 / 1 TXT / 2 EPUB）。
 - 阅读器 `ReaderActivity`：
   - 翻页模式：上下一体滚动（`mode 0`，滑到底自动衔接下一章，滚到顶部附近自动向前插入上一章并保持画面位置不跳，连续无缝）、左右（`mode 1`）、覆盖（`mode 2`，新页覆盖旧页，页面背景随文字一起移动；左右/上下背景不动）、仿真（`mode 3`），`PageView` 实现。顶栏 A-/A+、导出；底栏 上一章/目录/下一章/设置。
-  - 仿真翻页（按番茄录屏抽帧对齐）：番茄 60fps 抽帧确认：竖直折线自右向左扫过，折线左侧旧页、右侧新页，折线旁约 `0.38*p*宽` 的背面带显示当前页相对折线的**镜像（页面快照含背景图+文字，一起镜像压暗，亮度约 0.6）**；翻页末尾背面带随折线移出屏幕自然收窄消失（动画参数 p 可到 1.65），不是直接跳页。`PageView` 实现：当前页/目标页用 `renderPageBitmap` 渲染完整页面快照（`drawPageBackground`+文字）；折线始终连接上/下边（横向为竖直，斜向拖动按 `dy/dx` 倾斜，左上/左下角固定）；半平面裁剪 + 反射矩阵（轴为折线与页面外侧中点）；背面 alpha≈190 + `0x30000000` 阴影；松手动画 p 从当前位置到 1.65（或回弹 0），结束才切换页面；点击左右 1/3 同套动画。抽帧素材：`/sdcard/DCIM/screen recordings/Screen_Recording_20261218_015439.mp4`。
+  - 仿真翻页：完整移植经典开源 `SimulationPageAnim`（与番茄录屏抽帧/字节 `ep7.b` 一致）：页面快照 `simCur/simNext` 用 RGB_565 渲染**整页（背景+文字）**；`simCalcCornerXY` 按按下象限选角、`simSetDirection` 按方向校正、`simSetTouchPoint` 还原番茄的折点吸附（中间 1/3 吸到屏幕底部，靠上中段 NEXT 吸到顶部）；`simCalcPoints` 用二次贝塞尔控制点/顶点/交点并做越界修正；绘制顺序 `当前页(XOR path0) -> 目标页(path0∩path1)+背面阴影 -> 翻起页投影 -> 背面镜像(page0∩翻转路径) + 阴影`；松手用 400ms Linear 动画沿 `Scroller` 同款 dx/dy 目标扫完/回弹，结束后才切换页面。来源：GitHub `newbiechen1024/NovelReader` 的 `SimulationPageAnim.java`（番茄 APK 中为 `ep7.b`/`ep7.e`/`lo7.s`）。
 
   - 章节标题在正文中加粗显示（滚动模式的 TextView 与分页模式的 StaticLayout 均用 `StyleSpan(BOLD)`）。
   - 点击正文不会隐藏顶栏/底栏（已移除旧的点击切换栏显示逻辑）；仅打开目录/设置浮层时临时隐藏，关闭后恢复。
